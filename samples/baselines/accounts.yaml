@@ -1,0 +1,212 @@
+openapi: 3.0.3
+info:
+  title: Accounts API
+  version: 1.1.0
+  x-api-id: accounts
+  x-api-owner: accounts-owner@example.com
+  x-backup-approver: commerce-lead@example.com
+servers:
+- url: https://api.example.com/accounts/v1
+security:
+- prupass:
+  - accounts.read
+tags:
+- name: accounts
+paths:
+  /accounts:
+    get:
+      operationId: listAccounts
+      summary: List accounts
+      tags:
+      - accounts
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/AccountStatus'
+      responses:
+        '200':
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAccount
+      summary: Create an account
+      tags:
+      - accounts
+      security:
+      - prupass:
+        - accounts.write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewAccount'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /accounts/{accountId}:
+    parameters:
+    - name: accountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    get:
+      operationId: getAccount
+      summary: Get one account
+      tags:
+      - accounts
+      responses:
+        '200':
+          description: Account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /accounts/{accountId}/cancellation:
+    parameters:
+    - name: accountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: cancelAccount
+      summary: Cancel an account
+      tags:
+      - accounts
+      security:
+      - prupass:
+        - accounts.write
+      responses:
+        '202':
+          description: Cancellation accepted
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    prupass:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://prupass.example.com/oauth2/token
+          scopes:
+            accounts.read: Read accounts
+            accounts.write: Create and change accounts
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    AccountStatus:
+      type: string
+      enum:
+      - PLACED
+      - SHIPPED
+      - CANCELLED
+    NewAccount:
+      type: object
+      required:
+      - customerId
+      - items
+      properties:
+        customerId:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountItem'
+    AccountItem:
+      type: object
+      required:
+      - sku
+      - quantity
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+    Account:
+      type: object
+      required:
+      - id
+      - status
+      - items
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/AccountStatus'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountItem'
+        createdAt:
+          type: string
+          format: date-time
+    AccountList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string

@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Spec2Proxy - Step Functions orchestration, state DB, approval Lambdas and the ECS task
+  that runs pipeline steps. PLACEHOLDER networking/IAM: tighten before use.
+
+Parameters:
+  ContainerImage:
+    Type: String
+    Description: ECR image built from the repo Dockerfile
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  SecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+  ApprovalEmail:
+    Type: String
+    Description: PLACEHOLDER distribution list subscribed to approval notifications
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 60
+    MemorySize: 512
+    CodeUri: ../src
+    Environment:
+      Variables:
+        SPEC2PROXY_CONFIG: /var/task/config/spec2proxy.yaml
+        SPEC2PROXY_APPROVAL_TOPIC_ARN: !Ref ApprovalTopic
+
+Resources:
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: spec2proxy-state
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: batch_id, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: batch_id, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: spec2proxy-audit
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: batch_id, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: batch_id, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  ApprovalTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - {Protocol: email, Endpoint: !Ref ApprovalEmail}
+
+  SpecBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+
+  # ---------------------------------------------------------------- Lambdas
+  CreateBatchFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: spec2proxy.handlers.lambda_handlers.create_batch
+      Policies: [{DynamoDBCrudPolicy: {TableName: !Ref StateTable}}, {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}, {S3ReadPolicy: {BucketName: !Ref SpecBucket}}]
+  ApisToRunFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: spec2proxy.handlers.lambda_handlers.apis_to_run
+      Policies: [{DynamoDBReadPolicy: {TableName: !Ref StateTable}}]
+  RequestApprovalFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: spec2proxy.handlers.lambda_handlers.request_approval
+      Timeout: 300
+      Policies:
+        - {DynamoDBCrudPolicy: {TableName: !Ref StateTable}}
+        - {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}
+        - {SNSPublishMessagePolicy: {TopicName: !GetAtt ApprovalTopic.TopicName}}
+        - Statement: [{Effect: Allow, Action: states:SendTaskSuccess, Resource: "*"}]
+  DecideFn:
+    # Expose behind an authenticated API (e.g. API Gateway + your SSO); take the approver
+    # identity from the authorizer, never from the request body.
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: spec2proxy.handlers.lambda_handlers.decide
+      Policies:
+        - {DynamoDBCrudPolicy: {TableName: !Ref StateTable}}
+        - {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}
+        - Statement: [{Effect: Allow, Action: states:SendTaskSuccess, Resource: "*"}]
+  FinalizeFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: spec2proxy.handlers.lambda_handlers.finalize
+      Policies: [{DynamoDBReadPolicy: {TableName: !Ref StateTable}}]
+
+  # ---------------------------------------------------------------- ECS step runner
+  Cluster:
+    Type: AWS::ECS::Cluster
+  StepLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {RetentionInDays: 90}
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: spec2proxy-task
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query], Resource: [!GetAtt StateTable.Arn, !GetAtt AuditTable.Arn]}
+              - {Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:spec2proxy/*"}
+              - {Effect: Allow, Action: s3:GetObject, Resource: !Sub "${SpecBucket.Arn}/*"}
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+  StepTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "1024"
+      Memory: "2048"
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: spec2proxy
+          Image: !Ref ContainerImage
+          Essential: true
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: step}
+          # GITHUB_TOKEN, DECK_KONNECT_TOKEN and ANTHROPIC_API_KEY come from Secrets Manager
+          Secrets:
+            - {Name: GITHUB_TOKEN, ValueFrom: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:spec2proxy/github-token"}
+            - {Name: DECK_KONNECT_TOKEN, ValueFrom: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:spec2proxy/konnect-token"}
+            - {Name: ANTHROPIC_API_KEY, ValueFrom: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:spec2proxy/anthropic-api-key"}
+
+  # ---------------------------------------------------------------- state machines
+  StatesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: states.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: spec2proxy-states
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: [ecs:RunTask, ecs:StopTask, ecs:DescribeTasks], Resource: "*"}
+              - {Effect: Allow, Action: iam:PassRole, Resource: [!GetAtt TaskRole.Arn, !GetAtt ExecutionRole.Arn]}
+              - {Effect: Allow, Action: lambda:InvokeFunction, Resource: [!GetAtt ApisToRunFn.Arn, !GetAtt RequestApprovalFn.Arn, !GetAtt FinalizeFn.Arn]}
+              - {Effect: Allow, Action: [states:StartExecution, states:DescribeExecution, states:StopExecution], Resource: "*"}
+              - {Effect: Allow, Action: [events:PutTargets, events:PutRule, events:DescribeRule], Resource: "*"}
+
+  ApiStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: stepfunctions/api.asl.json
+      Role: !GetAtt StatesRole.Arn
+      DefinitionSubstitutions:
+        ClusterArn: !GetAtt Cluster.Arn
+        TaskDefinitionArn: !Ref StepTask
+        SubnetIds: !Join ['", "', !Ref SubnetIds]
+        SecurityGroupIds: !Join ['", "', !Ref SecurityGroupIds]
+
+  BatchStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: stepfunctions/batch.asl.json
+      Role: !GetAtt StatesRole.Arn
+      DefinitionSubstitutions:
+        ClusterArn: !GetAtt Cluster.Arn
+        TaskDefinitionArn: !Ref StepTask
+        SubnetIds: !Join ['", "', !Ref SubnetIds]
+        SecurityGroupIds: !Join ['", "', !Ref SecurityGroupIds]
+        ApiStateMachineArn: !Ref ApiStateMachine
+        ApisToRunFn: !GetAtt ApisToRunFn.Arn
+        RequestApprovalFn: !GetAtt RequestApprovalFn.Arn
+        FinalizeFn: !GetAtt FinalizeFn.Arn
+
+Outputs:
+  BatchStateMachineArn: {Value: !Ref BatchStateMachine}
+  SpecBucketName: {Value: !Ref SpecBucket}
+  DecideFunction: {Value: !Ref DecideFn}

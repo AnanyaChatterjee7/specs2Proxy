@@ -1,0 +1,178 @@
+"""spec2proxy command line.
+
+  spec2proxy check SPEC [--baseline OLD]          run spec checks only (what the spec PR runs)
+  spec2proxy generate SPEC                        print the generated decK config
+  spec2proxy batch run SPEC|DIR ... [--baseline-dir DIR] [--mode dry-run|live]
+  spec2proxy batch status BATCH_ID
+  spec2proxy batch retry BATCH_ID [--api API_ID] [--spec FIXED_SPEC]
+  spec2proxy batch approve|reject BATCH_ID --by EMAIL [--comment TEXT]
+  spec2proxy batch escalate BATCH_ID
+  spec2proxy step --batch B --api A --step S      one step (used by the ECS task in Step Functions)
+  spec2proxy release --batch B --api A            prod release for one approved API
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from .claude.client import get_claude
+from .config import load_config
+from .gateway import deck_gen
+from .models import ApiStatus, Step, StepError
+from .spec.checks import has_errors, run_all_checks
+from .spec.loader import load_spec
+from .spec.manifest import build_manifest
+
+
+def _collect(paths: list[str]) -> list[Path]:
+    out: list[Path] = []
+    for p in map(Path, paths):
+        if p.is_dir():
+            out += sorted(x for x in p.iterdir() if x.suffix in (".yaml", ".yml", ".json"))
+        else:
+            out.append(p)
+    return out
+
+
+def cmd_check(a) -> int:
+    cfg = load_config(a.config)
+    spec = load_spec(a.spec)
+    base = load_spec(a.baseline) if a.baseline else None
+    findings = run_all_checks(spec, cfg, base)
+    for f in findings:
+        print(f"{f.severity.upper():7} {f.rule:8} {f.location:40} {f.message}")
+    if has_errors(findings):
+        if a.explain:
+            print("\n" + get_claude(cfg.claude).explain_spec_failures(
+                Path(a.spec).stem, [f.to_dict() for f in findings], Path(a.spec).read_text()))
+        return 1
+    print("spec checks passed" + (f" with {len(findings)} warning(s)" if findings else ""))
+    return 0
+
+
+def cmd_generate(a) -> int:
+    cfg = load_config(a.config)
+    spec = load_spec(a.spec)
+    print(deck_gen.to_yaml(deck_gen.generate_deck(build_manifest(spec, cfg), cfg)))
+    return 0
+
+
+def _runner(a):
+    from .factory import build_services
+    from .orchestrator.batch import BatchRunner
+
+    return BatchRunner(build_services(a.mode, load_config(a.config), a.work_dir))
+
+
+def cmd_batch(a) -> int:
+    runner = _runner(a)
+    if a.action == "run":
+        items = []
+        for spec in _collect(a.specs):
+            base = Path(a.baseline_dir) / spec.name if a.baseline_dir else None
+            items.append({"spec": str(spec), "baseline": str(base) if base and base.exists() else None})
+        batches = runner.create_batches(items)
+        for b in batches:
+            runner.run(b.batch_id)
+            print(json.dumps(runner.status(b.batch_id), indent=2))
+        return 0
+    if a.action == "status":
+        print(json.dumps(runner.status(a.batch_id), indent=2))
+    elif a.action == "retry":
+        runner.retry(a.batch_id, a.api, a.spec)
+        print(json.dumps(runner.status(a.batch_id), indent=2))
+    elif a.action in ("approve", "reject"):
+        runner.decide(a.batch_id, a.by, a.action == "approve", a.comment or "")
+        print(json.dumps(runner.status(a.batch_id), indent=2))
+    elif a.action == "escalate":
+        print(json.dumps(runner.escalate_expired(a.batch_id), indent=2, default=str))
+    return 0
+
+
+def cmd_step(a) -> int:
+    runner = _runner(a)
+    run = runner.svc.store.get_api(a.batch, a.api)
+    step = Step(a.step)
+    if run.is_done(step):
+        print(json.dumps({"step": step.value, "skipped": "already done"}))
+        return 0
+    if step in (Step.GATEWAY_TRACK, Step.PROVIDER_TRACK, Step.CONTRACT_TESTS) and run.status != ApiStatus.RUNNING:
+        run.status = ApiStatus.RUNNING
+    try:
+        runner.pipeline.execute_step(run, step)
+    except StepError as e:
+        print(json.dumps({"step": step.value, "ok": False, "error": str(e)}))
+        return 2
+    if step == Step.EVIDENCE_PACK:
+        run.status = ApiStatus.READY_FOR_APPROVAL
+        runner.svc.store.put_api(run)
+    print(json.dumps({"step": step.value, "ok": True}))
+    return 0
+
+
+def cmd_release(a) -> int:
+    run = _runner(a).release_one(a.batch, a.api)
+    print(json.dumps({"api_id": run.api_id, "status": run.status.value}))
+    return 0 if run.status == ApiStatus.LIVE else 3
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="spec2proxy")
+    p.add_argument("--config", default=None)
+    p.add_argument("--work-dir", default=os.environ.get("SPEC2PROXY_WORK_DIR", ".work"))
+    p.add_argument("--mode", default="dry-run", choices=["dry-run", "live", "aws"])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("check")
+    c.add_argument("spec")
+    c.add_argument("--baseline")
+    c.add_argument("--explain", action="store_true", help="ask Claude to explain failures")
+    c.set_defaults(fn=cmd_check)
+
+    g = sub.add_parser("generate")
+    g.add_argument("spec")
+    g.set_defaults(fn=cmd_generate)
+
+    b = sub.add_parser("batch")
+    bs = b.add_subparsers(dest="action", required=True)
+    r = bs.add_parser("run")
+    r.add_argument("specs", nargs="+")
+    r.add_argument("--baseline-dir")
+    for name in ("status", "escalate"):
+        x = bs.add_parser(name)
+        x.add_argument("batch_id")
+    rt = bs.add_parser("retry")
+    rt.add_argument("batch_id")
+    rt.add_argument("--api")
+    rt.add_argument("--spec")
+    for name in ("approve", "reject"):
+        x = bs.add_parser(name)
+        x.add_argument("batch_id")
+        x.add_argument("--by", required=True)
+        x.add_argument("--comment")
+    b.set_defaults(fn=cmd_batch)
+
+    s = sub.add_parser("step")
+    s.add_argument("--batch", required=True)
+    s.add_argument("--api", required=True)
+    s.add_argument("--step", required=True, choices=[x.value for x in Step])
+    s.set_defaults(fn=cmd_step)
+
+    rl = sub.add_parser("release")
+    rl.add_argument("--batch", required=True)
+    rl.add_argument("--api", required=True)
+    rl.set_defaults(fn=cmd_release)
+
+    a = p.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (PermissionError, KeyError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,268 @@
+{
+  "Comment": "Spec2Proxy: a batch of up to 50 APIs",
+  "StartAt": "ListApis",
+  "States": {
+    "ListApis": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ApisToRunFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id",
+          "api_ids.$": "$.api_ids"
+        }
+      },
+      "ResultSelector": {
+        "body.$": "$.Payload"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.todo",
+      "Next": "RunApis"
+    },
+    "RunApis": {
+      "Type": "Map",
+      "Comment": "10 APIs in parallel; a failed API never blocks the batch",
+      "ItemsPath": "$.todo.body.api_ids",
+      "MaxConcurrency": 10,
+      "ToleratedFailurePercentage": 100,
+      "ItemSelector": {
+        "batch_id.$": "$.batch_id",
+        "api_id.$": "$$.Map.Item.Value"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "RunApi",
+        "States": {
+          "RunApi": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::states:startExecution.sync:2",
+            "Parameters": {
+              "StateMachineArn": "${ApiStateMachineArn}",
+              "Input": {
+                "batch_id.$": "$.batch_id",
+                "api_id.$": "$.api_id"
+              }
+            },
+            "OutputPath": "$.Output",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.results",
+      "Next": "WaitForApproval"
+    },
+    "WaitForApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RequestApprovalFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id",
+          "taskToken.$": "$$.Task.Token"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.approval",
+      "TimeoutSeconds": 86400,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": "$.timeout",
+          "Next": "WaitForBackupApproval"
+        }
+      ],
+      "Next": "AnythingApproved"
+    },
+    "WaitForBackupApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RequestApprovalFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id",
+          "taskToken.$": "$$.Task.Token",
+          "escalate": true
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.approval",
+      "TimeoutSeconds": 86400,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": "$.timeout",
+          "Next": "ApprovalExpired"
+        }
+      ],
+      "Next": "AnythingApproved"
+    },
+    "AnythingApproved": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.approval.approved[0]",
+          "IsPresent": true,
+          "Next": "ReleaseApis"
+        }
+      ],
+      "Default": "Finalize"
+    },
+    "ReleaseApis": {
+      "Type": "Map",
+      "Comment": "Prod release behind a flag, 5% -> 100%, auto-rollback on smoke failure",
+      "ItemsPath": "$.approval.approved",
+      "MaxConcurrency": 10,
+      "ToleratedFailurePercentage": 100,
+      "ItemSelector": {
+        "batch_id.$": "$.batch_id",
+        "api_id.$": "$$.Map.Item.Value"
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "Release",
+        "States": {
+          "Release": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::ecs:runTask.sync",
+            "TimeoutSeconds": 10800,
+            "Parameters": {
+              "Cluster": "${ClusterArn}",
+              "TaskDefinition": "${TaskDefinitionArn}",
+              "LaunchType": "FARGATE",
+              "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                  "Subnets": [
+                    "${SubnetIds}"
+                  ],
+                  "SecurityGroups": [
+                    "${SecurityGroupIds}"
+                  ],
+                  "AssignPublicIp": "DISABLED"
+                }
+              },
+              "Overrides": {
+                "ContainerOverrides": [
+                  {
+                    "Name": "spec2proxy",
+                    "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'release', '--batch', $.batch_id, '--api', $.api_id)"
+                  }
+                ]
+              }
+            },
+            "ResultPath": null,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "ECS.AmazonECSException",
+                  "ECS.AccessDeniedException",
+                  "States.HeartbeatTimeout"
+                ],
+                "IntervalSeconds": 30,
+                "MaxAttempts": 2,
+                "BackoffRate": 2.0
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": null,
+      "Next": "Finalize"
+    },
+    "Finalize": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id"
+        }
+      },
+      "ResultSelector": {
+        "body.$": "$.Payload"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.summary",
+      "End": true
+    },
+    "ApprovalExpired": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id"
+        }
+      },
+      "ResultSelector": {
+        "body.$": "$.Payload"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.summary",
+      "Next": "ExpiredFail"
+    },
+    "ExpiredFail": {
+      "Type": "Fail",
+      "Error": "ApprovalExpired",
+      "Cause": "Neither the API Owner nor the backup approver answered in time"
+    }
+  }
+}

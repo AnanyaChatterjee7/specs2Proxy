@@ -1,1 +1,109 @@
-# specs2Proxy
+# Spec2Proxy
+
+Spec2Proxy is a self-service accelerator for moving APIs from Apigee to Kong. It takes an approved OpenAPI spec and produces a secured, tested Kong proxy plus the provider code, with one human gate: the prod approval.
+
+```
+spec PR ──► spec checks ──► change manifest ──┬─► gateway track ──┐
+            (COE, PruPass,                     │   decK once for   │
+             breaking changes)                 │   all envs, policy│
+               │ fail                          │   gates, gateway  ├─► contract ─► DEV ─► QA ─► STAGE ─► evidence
+               ▼                               │   repo commit     │    tests                               pack
+     Claude explains, back to author           └─► provider track ─┘                                         │
+                                                   codegen, Claude                                            ▼
+                                                   agent PR, quality      one prod approval per batch (API Owner,
+                                                   gates (≤2 fix retries) 24h timeout → backup) ─► flag 5%→100%,
+                                                                          auto-rollback on smoke failure
+```
+
+## Batch runs
+
+- Up to **50 APIs per batch**. Larger inputs are split into several batches.
+- **10 APIs run in parallel**. This is `batch.parallelism` locally and `MaxConcurrency` in Step Functions.
+- **A failed API never blocks the batch.** Each API runs on its own, and its failure is recorded rather than raised.
+- **Failed steps retry from that step.** Each step is recorded in the state DB once it finishes, so a retry skips the steps that already passed. If the provider track fails, the gateway track is not redone.
+- **One prod approval per batch**, grouped by API Owner if a batch mixes owners. If the owner hasn't answered within `approval.timeout_hours`, the request goes to the backup approver. APIs that pass after a retry get a follow-up approval that covers only those APIs.
+- **Every step, Claude call and approval is written to the audit log.**
+
+## Where Claude is used (4 jobs)
+
+| Job | Where | How |
+|---|---|---|
+| Explain spec failures | spec checks | Messages API, written for the spec author (`prompts/explain_spec_failures.md`) |
+| Provider changes | provider track | Claude Code headless in CI, from a brief (`prompts/provider_change.md`) |
+| Fix failures | provider track | Writes a fix brief from the gate output, then re-runs the agent. Max 2 retries |
+| Evidence summary | evidence pack | Writes the one-page summary for the API Owner (`prompts/evidence_summary.md`) |
+
+The model is `claude-opus-5-5`, with adaptive thinking and server-side refusal fallback. If no Anthropic credentials are set, an offline stand-in is used, so local runs and tests need no API key.
+
+## Run it locally (dry run: no Kong, GitHub, AWS or Claude needed)
+
+```bash
+pip install -e ".[dev]"
+spec2proxy check samples/specs/orders.yaml --baseline samples/baselines/orders.yaml
+spec2proxy check samples/specs/payments.yaml --explain        # failing spec + explanation
+spec2proxy generate samples/specs/orders.yaml                  # decK config
+spec2proxy batch run samples/specs --baseline-dir samples/baselines
+spec2proxy batch status <batch_id>
+spec2proxy batch approve <batch_id> --by orders-owner@example.com
+spec2proxy batch retry <batch_id> --api payments               # after fixing the spec
+pytest -q
+```
+
+In a dry run, these parts are real: spec checks, the manifest, decK generation, policy gates, gateway repo commits (a local git repo under `.work/`), Java codegen, contract checks, the state DB (SQLite), evidence and approvals. Simulated: the decK sync, the CI agent, quality gate commands, smoke tests and the traffic flag.
+
+The sample batch contains four specs:
+- `orders` and `customers` pass.
+- `payments` breaks COE and PruPass rules.
+- `accounts` has breaking changes without a new major version.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/spec2proxy/spec/` | Loader, COE / PruPass / breaking-change checks, change manifest |
+| `src/spec2proxy/gateway/` | decK generator (env values filled at deploy time), policy gates, gateway repo commits |
+| `src/spec2proxy/provider/` | DTO and interface generator, CI agent dispatcher, quality gates |
+| `src/spec2proxy/contract/` | Static contract (gateway and provider match the spec), live contract (PruPass token, 401 without token, JSON schema) |
+| `src/spec2proxy/deploy/` | decK deploy per environment, smoke tests, progressive prod release with rollback |
+| `src/spec2proxy/orchestrator/` | Per-API pipeline and the batch runner |
+| `src/spec2proxy/auth/token_helper.py` | Fetches PruPass test JWTs per environment (ForgeRock or Entra, client credentials) |
+| `src/spec2proxy/state/store.py` | State DB: SQLite locally, DynamoDB in AWS, plus the audit log |
+| `src/spec2proxy/handlers/` | Lambda handlers for Step Functions (approval task token, decisions) |
+| `infra/` | SAM template, Step Functions definitions (`build_asl.py` generates the JSON) |
+| `ci/github/` | Workflows to copy into the spec repo (`spec-pr.yml`) and the provider repo (`provider-agent.yml`) |
+| `config/spec2proxy.yaml` | All settings. Anything marked `PLACEHOLDER` needs a real value |
+| `rules/coe_rules.yaml` | COE rule catalogue, signed off once in Phase 0 |
+
+## AWS shape
+
+- **Batch state machine:**
+  1. List the APIs in the batch.
+  2. Map over them, 10 at a time with failures tolerated. Each API runs as a child execution.
+  3. Wait for approval with a task token and a 24h timeout. On timeout, wait for the backup approver.
+  4. Map over the approved APIs and release them, 10 at a time.
+  5. Finalize.
+- **API state machine:** one ECS Fargate task per step (`spec2proxy step ...`), with the gateway and provider tracks in a Parallel state. Re-running a failed API starts a new execution, and steps that are already done exit at once.
+- **Data:** state and audit in DynamoDB. Specs in S3. Secrets (GitHub, Konnect, Anthropic and PruPass test clients) in Secrets Manager.
+
+## PruPass with Microsoft Entra ID
+
+Entra-issued PruPass tokens are standard Entra ID (Azure AD) OAuth2 access tokens:
+
+- **Getting a test token:** the token helper uses the client-credentials flow against `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token` with `scope=<API app ID URI>/.default`.
+- **What Kong checks:** Kong's `openid-connect` plugin loads the tenant's discovery document and verifies the signature against the tenant JWKS. It then checks `iss`, `aud` and the route's required scopes.
+- **v2 tokens:** `iss = https://login.microsoftonline.com/{tenant}/v2.0` and `aud = API app client ID`. This needs `requestedAccessTokenVersion: 2` in the API app manifest.
+- **v1 tokens:** if the manifest is left as it is, tokens are v1, with `iss = https://sts.windows.net/{tenant}/` and `aud = app ID URI`. Set `token_version: 1` in that case.
+- **Scopes:** app-only tokens carry permissions in `roles`, so each spec scope maps to an app role on the API app registration. The test client must be granted those roles. Set `scopes_claim: scp` if routes are called with user (delegated) tokens instead.
+- **Per environment:** `environments[].issuer_settings` can override any of these per environment, for example a separate non-prod tenant.
+
+## Placeholders to confirm
+
+- **Kong:** Konnect or Enterprise is assumed, because of the `openid-connect` plugin. On OSS, set `kong.auth_plugin: jwt`.
+- **Provider stack:** Java 21 + Spring Boot 3, with openapi-generator.
+- **CI:** GitHub Actions.
+- **Quality gates:** Maven, Sonar, Trivy and Semgrep commands.
+- **PruPass:** the ForgeRock realm URLs, and for Entra the tenant ID, the API app ID URI and client ID, and the token version.
+- **Environments:** Kong admin and Konnect control planes, upstream URL templates, and the gateway URL used for smoke tests.
+- **Prod traffic flag:** the provider (`release.flag_provider`). Right now it is an in-memory stand-in.
+- **Approver:** the default backup approver, and the approval UI/API that calls `decide`. The approver's identity must come from the auth layer.
+- **AWS:** region, networking and IAM, which need tightening in `infra/template.yaml`. The evidence pack is still written to local disk and should go to S3 in AWS mode.
