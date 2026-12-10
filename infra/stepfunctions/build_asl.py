@@ -10,6 +10,9 @@
 
 Run: python infra/stepfunctions/build_asl.py   (writes the JSON files next to this script)
 `${...}` placeholders are substituted by infra/template.yaml (DefinitionSubstitutions).
+${PipelineMode} is `aws` (real integrations) or `aws-pilot` (AWS orchestration and state,
+stand-ins for Kong, GitHub and the quality gates). ${AssignPublicIp} is ENABLED when the
+tasks run in public subnets without a NAT gateway.
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ def ecs_task(command: list[str], next_state: str | None, catch_to: str | None = 
             "TaskDefinition": "${TaskDefinitionArn}",
             "LaunchType": "FARGATE",
             "NetworkConfiguration": {"AwsvpcConfiguration": {
-                "Subnets": ["${SubnetIds}"], "SecurityGroups": ["${SecurityGroupIds}"], "AssignPublicIp": "DISABLED"}},
+                "Subnets": ["${SubnetIds}"], "SecurityGroups": ["${SecurityGroupIds}"], "AssignPublicIp": "${AssignPublicIp}"}},
             "Overrides": {"ContainerOverrides": [{
                 "Name": "spec2proxy",
                 "Command.$": "States.Array(" + ", ".join(command) + ")",
@@ -54,7 +57,7 @@ def ecs_task(command: list[str], next_state: str | None, catch_to: str | None = 
 
 
 def step_cmd(step: str) -> list[str]:
-    return ["'spec2proxy'", "'--mode'", "'aws'", "'step'", "'--batch'", "$.batch_id", "'--api'", "$.api_id",
+    return ["'spec2proxy'", "'--mode'", "'${PipelineMode}'", "'step'", "'--batch'", "$.batch_id", "'--api'", "$.api_id",
             "'--step'", f"'{step}'"]
 
 
@@ -151,7 +154,7 @@ def batch_machine() -> dict:
                 "ProcessorConfig": {"Mode": "INLINE"},
                 "StartAt": "Release",
                 "States": {"Release": ecs_task(
-                    ["'spec2proxy'", "'--mode'", "'aws'", "'release'", "'--batch'", "$.batch_id", "'--api'", "$.api_id"],
+                    ["'spec2proxy'", "'--mode'", "'${PipelineMode}'", "'release'", "'--batch'", "$.batch_id", "'--api'", "$.api_id"],
                     None, None, timeout=3 * 3600)},
             },
             "ResultPath": None,

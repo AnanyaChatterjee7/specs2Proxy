@@ -21,7 +21,8 @@ _runner: BatchRunner | None = None
 def runner() -> BatchRunner:
     global _runner
     if _runner is None:
-        _runner = BatchRunner(build_services("aws", work_dir=os.environ.get("SPEC2PROXY_WORK_DIR", "/tmp/spec2proxy")))
+        # SPEC2PROXY_MODE: aws (real integrations) or aws-pilot (stand-ins), set by the SAM template.
+        _runner = BatchRunner(build_services(os.environ.get("SPEC2PROXY_MODE", "aws"), work_dir=os.environ.get("SPEC2PROXY_WORK_DIR", "/tmp/spec2proxy")))
     return _runner
 
 

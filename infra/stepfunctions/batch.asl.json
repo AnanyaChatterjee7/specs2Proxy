@@ -175,14 +175,14 @@
                   "SecurityGroups": [
                     "${SecurityGroupIds}"
                   ],
-                  "AssignPublicIp": "DISABLED"
+                  "AssignPublicIp": "${AssignPublicIp}"
                 }
               },
               "Overrides": {
                 "ContainerOverrides": [
                   {
                     "Name": "spec2proxy",
-                    "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'release', '--batch', $.batch_id, '--api', $.api_id)"
+                    "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'release', '--batch', $.batch_id, '--api', $.api_id)"
                   }
                 ]
               }

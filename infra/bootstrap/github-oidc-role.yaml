@@ -1,0 +1,289 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  One-time bootstrap for Spec2Proxy deploys from GitHub Actions: the GitHub OIDC identity
+  provider (optional, skip it if the account already has one), the IAM role the deploy
+  workflow assumes (trusted only by one GitHub repository), and the permissions boundary
+  that caps every role the Spec2Proxy stack creates. No long-lived AWS keys are stored in GitHub.
+
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: AnanyaChatterjee7/specs2Proxy
+    Description: owner/repo allowed to assume the role
+  AllowedRefs:
+    Type: String
+    Default: "*"
+    Description: >
+      Which workflow runs may assume the role, matched against the token's sub claim after
+      "repo:<owner/repo>:". "*" = any branch of this repo; "ref:refs/heads/main" = main only;
+      "environment:dev" = jobs that use the GitHub environment "dev".
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: false if IAM > Identity providers already lists token.actions.githubusercontent.com
+  StackNamePrefix:
+    Type: String
+    Default: spec2proxy
+    Description: The deploy role can only manage stacks and resources whose names start with this
+
+Conditions:
+  MakeProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      # AWS no longer checks this for GitHub (it trusts GitHub's CA), but the field is required.
+      ThumbprintList: [6938fd4d98bab03faadb97b34396831e3780aea1]
+
+  # Caps what any role created by the Spec2Proxy stack can do, even though the deploy role
+  # may create roles. The deploy role may only create roles that carry this boundary.
+  StackRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${StackNamePrefix}-stack-boundary"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AppServices
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:BatchGetItem
+              - dynamodb:BatchWriteItem
+              - dynamodb:ConditionCheckItem
+              - dynamodb:DescribeTable
+              - s3:GetObject
+              - s3:ListBucket
+              - s3:GetBucketLocation
+              - sns:Publish
+              - states:SendTaskSuccess
+              - states:SendTaskFailure
+              - states:SendTaskHeartbeat
+              - states:StartExecution
+              - states:DescribeExecution
+              - states:StopExecution
+              - ecs:RunTask
+              - ecs:StopTask
+              - ecs:DescribeTasks
+              - lambda:InvokeFunction
+              - events:PutTargets
+              - events:PutRule
+              - events:DescribeRule
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - ecr:GetAuthorizationToken
+              - ecr:BatchCheckLayerAvailability
+              - ecr:GetDownloadUrlForLayer
+              - ecr:BatchGetImage
+              - xray:PutTraceSegments
+              - xray:PutTelemetryRecords
+            Resource: "*"
+          - Sid: StepSecrets
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${StackNamePrefix}/*"
+          - Sid: PassOwnRoles
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${StackNamePrefix}-*"
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${StackNamePrefix}-github-deploy"
+      Description: Assumed by GitHub Actions (OIDC) to deploy Spec2Proxy with SAM
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - MakeProvider
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:${AllowedRefs}"
+      Policies:
+        - PolicyName: spec2proxy-sam-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # ---- CloudFormation / SAM
+              - Sid: Stacks
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:UpdateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResource
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:GetTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListStackResources
+                  - cloudformation:TagResource
+                Resource:
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${StackNamePrefix}-*/*"
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*"
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31"
+              - Sid: StacksRead
+                Effect: Allow
+                Action: [cloudformation:ValidateTemplate, cloudformation:ListStacks]
+                Resource: "*"
+              # SAM's managed artifact bucket (sam deploy --resolve-s3)
+              - Sid: SamArtifacts
+                Effect: Allow
+                Action: [s3:CreateBucket, s3:PutObject, s3:GetObject, "s3:ListBucket*", "s3:PutBucket*", "s3:GetBucket*",
+                         s3:PutEncryptionConfiguration, s3:GetEncryptionConfiguration, s3:PutLifecycleConfiguration]
+                Resource: ["arn:aws:s3:::aws-sam-cli-managed-default-*", "arn:aws:s3:::aws-sam-cli-managed-default-*/*"]
+              # ---- the stack's own buckets (spec bucket) and the test batch upload
+              - Sid: StackBuckets
+                Effect: Allow
+                Action: [s3:CreateBucket, s3:DeleteBucket, s3:DeleteBucketPolicy, "s3:PutBucket*", "s3:GetBucket*",
+                         s3:PutEncryptionConfiguration, s3:GetEncryptionConfiguration, s3:PutLifecycleConfiguration,
+                         s3:GetLifecycleConfiguration, "s3:ListBucket*", s3:PutObject, s3:GetObject]
+                Resource: [!Sub "arn:aws:s3:::${StackNamePrefix}-*", !Sub "arn:aws:s3:::${StackNamePrefix}-*/*"]
+              # ---- ECR: image repos, push, lifecycle
+              - Sid: EcrAuth
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: EcrRepos
+                Effect: Allow
+                Action: [ecr:CreateRepository, ecr:DescribeRepositories, ecr:PutLifecyclePolicy, ecr:GetLifecyclePolicy,
+                         ecr:PutImageScanningConfiguration, ecr:TagResource, ecr:BatchCheckLayerAvailability,
+                         ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage,
+                         ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:DescribeImages,
+                         ecr:SetRepositoryPolicy, ecr:GetRepositoryPolicy]
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${StackNamePrefix}-*"
+              # ---- Lambda
+              - Sid: Lambda
+                Effect: Allow
+                Action: [lambda:CreateFunction, lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration,
+                         lambda:DeleteFunction, lambda:GetFunction, lambda:GetFunctionConfiguration, lambda:TagResource,
+                         lambda:UntagResource, lambda:ListTags, lambda:AddPermission, lambda:RemovePermission,
+                         lambda:InvokeFunction, lambda:GetFunctionCodeSigningConfig, lambda:GetRuntimeManagementConfig,
+                         lambda:ListVersionsByFunction, lambda:PublishVersion]
+                Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${StackNamePrefix}-*"
+              # ---- Step Functions
+              - Sid: StepFunctions
+                Effect: Allow
+                Action: [states:CreateStateMachine, states:UpdateStateMachine, states:DeleteStateMachine,
+                         states:DescribeStateMachine, states:TagResource, states:UntagResource, states:ListTagsForResource,
+                         states:StartExecution, states:DescribeExecution, states:StopExecution, states:GetExecutionHistory,
+                         states:ListExecutions]
+                Resource:
+                  - !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${StackNamePrefix}-*"
+                  - !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:${StackNamePrefix}-*:*"
+              # ---- ECS (task definitions cannot be scoped by name)
+              - Sid: Ecs
+                Effect: Allow
+                Action: [ecs:CreateCluster, ecs:DeleteCluster, ecs:DescribeClusters, ecs:RegisterTaskDefinition,
+                         ecs:DeregisterTaskDefinition, ecs:DescribeTaskDefinition, ecs:TagResource, ecs:RunTask,
+                         ecs:DescribeTasks]
+                Resource: "*"
+              - Sid: EcsServiceLinkedRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS"
+                Condition: {StringLike: {iam:AWSServiceName: ecs.amazonaws.com}}
+              # ---- DynamoDB
+              - Sid: DynamoDB
+                Effect: Allow
+                Action: [dynamodb:CreateTable, dynamodb:UpdateTable, dynamodb:DeleteTable, dynamodb:DescribeTable,
+                         dynamodb:DescribeContinuousBackups, dynamodb:UpdateContinuousBackups, dynamodb:TagResource,
+                         dynamodb:ListTagsOfResource, dynamodb:DescribeTimeToLive, dynamodb:Query, dynamodb:GetItem]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${StackNamePrefix}-*"
+              # ---- Secrets Manager (placeholders only; values are set in the console)
+              - Sid: Secrets
+                Effect: Allow
+                Action: [secretsmanager:CreateSecret, secretsmanager:DeleteSecret, secretsmanager:DescribeSecret,
+                         secretsmanager:TagResource, secretsmanager:UpdateSecret]
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${StackNamePrefix}/*"
+              # ---- SNS (approval topic)
+              - Sid: Sns
+                Effect: Allow
+                Action: [sns:CreateTopic, sns:DeleteTopic, sns:GetTopicAttributes, sns:SetTopicAttributes,
+                         sns:Subscribe, sns:Unsubscribe, sns:TagResource, sns:ListSubscriptionsByTopic]
+                Resource: !Sub "arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${StackNamePrefix}-*"
+              # ---- Logs
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:DeleteLogGroup, logs:PutRetentionPolicy, logs:DescribeLogGroups,
+                         logs:TagResource, logs:TagLogGroup, logs:GetLogEvents, logs:FilterLogEvents]
+                Resource: "*"
+              # ---- VPC without NAT (EC2 network resources cannot be scoped by name)
+              - Sid: Network
+                Effect: Allow
+                Action: [ec2:CreateVpc, ec2:DeleteVpc, ec2:ModifyVpcAttribute, ec2:DescribeVpcs, ec2:CreateSubnet,
+                         ec2:DeleteSubnet, ec2:ModifySubnetAttribute, ec2:DescribeSubnets, ec2:CreateInternetGateway,
+                         ec2:DeleteInternetGateway, ec2:AttachInternetGateway, ec2:DetachInternetGateway,
+                         ec2:DescribeInternetGateways, ec2:CreateRouteTable, ec2:DeleteRouteTable, ec2:CreateRoute,
+                         ec2:DeleteRoute, ec2:AssociateRouteTable, ec2:DisassociateRouteTable, ec2:DescribeRouteTables,
+                         ec2:CreateSecurityGroup, ec2:DeleteSecurityGroup, ec2:AuthorizeSecurityGroupEgress,
+                         ec2:RevokeSecurityGroupEgress, ec2:DescribeSecurityGroups, ec2:CreateTags, ec2:DeleteTags,
+                         ec2:DescribeAvailabilityZones, ec2:DescribeAccountAttributes, ec2:DescribeNetworkInterfaces]
+                Resource: "*"
+              # ---- Budget alert
+              - Sid: Budgets
+                Effect: Allow
+                Action: [budgets:ModifyBudget, budgets:ViewBudget, budgets:TagResource, budgets:ListTagsForResource]
+                Resource: !Sub "arn:aws:budgets::${AWS::AccountId}:budget/${StackNamePrefix}-*"
+              # ---- IAM: roles for the stack, only with the boundary attached
+              - Sid: CreateBoundedRoles
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:AttachRolePolicy, iam:PutRolePermissionsBoundary]
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${StackNamePrefix}-*"
+                Condition:
+                  StringEquals: {iam:PermissionsBoundary: !Ref StackRoleBoundary}
+              - Sid: ManageStackRoles
+                Effect: Allow
+                Action: [iam:GetRole, iam:GetRolePolicy, iam:DeleteRole, iam:DeleteRolePolicy, iam:DetachRolePolicy,
+                         iam:TagRole, iam:UntagRole, iam:ListRolePolicies, iam:ListAttachedRolePolicies,
+                         iam:UpdateAssumeRolePolicy]
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${StackNamePrefix}-*"
+              - Sid: PassStackRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/${StackNamePrefix}-*"
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: [lambda.amazonaws.com, states.amazonaws.com, ecs-tasks.amazonaws.com]
+              # The deploy role must never loosen its own limits.
+              - Sid: ProtectBootstrap
+                Effect: Deny
+                Action: [iam:DeleteRolePermissionsBoundary, iam:CreatePolicyVersion, iam:DeletePolicy,
+                         iam:SetDefaultPolicyVersion, iam:PutRolePolicy, iam:AttachRolePolicy, iam:UpdateAssumeRolePolicy,
+                         iam:DeleteRole, iam:DeleteRolePolicy]
+                Resource:
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:role/${StackNamePrefix}-github-deploy"
+                  - !Ref StackRoleBoundary
+
+Outputs:
+  DeployRoleArn:
+    Description: Put this in the GitHub repo variable AWS_ROLE_ARN
+    Value: !GetAtt DeployRole.Arn
+  PermissionsBoundaryArn:
+    Description: Put this in the GitHub repo variable AWS_PERMISSIONS_BOUNDARY_ARN
+    Value: !Ref StackRoleBoundary

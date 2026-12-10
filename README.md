@@ -110,6 +110,10 @@ How PruPass tokens are checked on Kong OSS, which has no `openid-connect`:
 | `config/spec2proxy.yaml` | All settings. Anything marked `PLACEHOLDER` needs a real value |
 | `rules/coe_rules.yaml` | COE rule catalogue, signed off once in Phase 0 |
 
+## Deploying to AWS
+
+`.github/workflows/deploy-aws.yml` deploys the stack to an AWS account through GitHub OIDC (no stored keys), with a post-deploy test batch. The one-time console steps are in [docs/AWS_SETUP.md](docs/AWS_SETUP.md). `PipelineMode=aws-pilot` runs the real AWS orchestration with stand-ins for Kong, GitHub and the quality gates.
+
 ## AWS shape
 
 - **Batch state machine:**

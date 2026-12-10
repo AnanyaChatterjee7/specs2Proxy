@@ -6,6 +6,9 @@ dry-run: everything external is simulated (no Kong, GitHub, AWS or Claude needed
 live:    decK against Kong/Konnect, GitHub Actions agent, command quality gates,
          gateway smoke via PruPass tokens, AWS Secrets Manager.
 aws:     like live, but state in DynamoDB (used by the Lambda handlers).
+aws-pilot: AWS orchestration for a dev account before the integrations exist: state in
+         DynamoDB and secrets in Secrets Manager, but the provider agent, quality gates,
+         Kong deploys and smoke tests are the dry-run stand-ins.
 kong-live: real gateway, simulated provider. DEV/QA/STAGE deploys run real `deck gateway sync`
          against Kong (with the JWKS sync on Kong OSS) and the smoke tests call the real
          gateway with real PruPass tokens (401 / 403 / spec-valid 2xx). The provider track
@@ -35,7 +38,7 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
     work = Path(work_dir)
     repo = GatewayRepo(os.environ.get("SPEC2PROXY_GATEWAY_REPO") or cfg.gateway_repo.get("path", work / "gateway-repo"),
                        cfg.gateway_repo.get("branch", "main"),
-                       remote=None if mode in ("dry-run", "kong-live") else cfg.gateway_repo.get("remote"))
+                       remote=None if mode in ("dry-run", "kong-live", "aws-pilot") else cfg.gateway_repo.get("remote"))
     claude = get_claude(cfg.claude)
 
     if mode == "dry-run":
@@ -54,7 +57,14 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
                         deployer=DeckDeployer(cfg, work), smoke=GatewaySmoke(cfg, tokens, gateway_url),
                         flags=InMemoryFlags(), gateway_repo=repo, work_dir=work, release_soak_seconds=0)
 
-    region = cfg.raw.get("aws", {}).get("region")
+    # In AWS (Lambda, Fargate) the runtime's region wins over the config placeholder.
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or cfg.raw.get("aws", {}).get("region")
+    if mode == "aws-pilot":
+        return Services(config=cfg, store=DynamoStore(cfg.raw["aws"]["state_table"], cfg.raw["aws"]["audit_table"], region),
+                        claude=claude, agent=DryRunAgent(work / "agent"),
+                        gates=DryRunGates(cfg.provider.get("quality_gates", [])), deployer=DryRunDeployer(cfg),
+                        smoke=DryRunSmoke(), flags=InMemoryFlags(), gateway_repo=repo, work_dir=work,
+                        release_soak_seconds=0)
     secrets = AwsSecrets(region) if mode == "aws" or os.environ.get("SPEC2PROXY_SECRETS") == "aws" else EnvSecrets()
     store = (DynamoStore(cfg.raw["aws"]["state_table"], cfg.raw["aws"]["audit_table"], region)
              if mode == "aws" else SQLiteStore(work / "state.db"))

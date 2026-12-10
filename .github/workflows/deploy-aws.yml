@@ -1,0 +1,159 @@
+# Deploys Spec2Proxy to an AWS account (see docs/AWS_SETUP.md for the one-time setup).
+#
+# Auth: GitHub OIDC -> the IAM role from infra/bootstrap/github-oidc-role.yaml. No AWS keys
+# are stored in GitHub.
+# Repo variables (Settings > Secrets and variables > Actions > Variables):
+#   AWS_ROLE_ARN                  DeployRoleArn output of the bootstrap stack
+#   AWS_REGION                    e.g. ap-south-1
+#   AWS_PERMISSIONS_BOUNDARY_ARN  PermissionsBoundaryArn output of the bootstrap stack
+#   APPROVAL_EMAIL                gets prod-approval notifications
+#   BUDGET_EMAIL                  gets AWS Budget alerts
+name: deploy-aws
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack_name:
+        description: CloudFormation stack name (must start with spec2proxy-)
+        default: spec2proxy-dev
+      pipeline_mode:
+        description: aws-pilot = AWS side real, Kong/GitHub/gates stand-ins; aws = all real
+        type: choice
+        options: [aws-pilot, aws]
+        default: aws-pilot
+      run_test_batch:
+        description: Run a test batch after deploying
+        type: boolean
+        default: true
+      budget_limit:
+        description: Monthly budget (12 USD is about 1,000 INR)
+        default: "12"
+      budget_currency:
+        description: USD, or INR only for AWS India (AISPL) accounts
+        type: choice
+        options: [USD, INR]
+        default: USD
+
+permissions:
+  id-token: write    # OIDC token for AWS
+  contents: read
+
+concurrency:
+  group: deploy-aws-${{ inputs.stack_name }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  STACK: ${{ inputs.stack_name }}
+  STEP_REPO: spec2proxy-step-runner
+  LAMBDA_REPO: spec2proxy-lambda
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      stack: ${{ env.STACK }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check settings
+        run: |
+          missing=0
+          for v in AWS_ROLE_ARN AWS_REGION AWS_PERMISSIONS_BOUNDARY_ARN APPROVAL_EMAIL BUDGET_EMAIL; do
+            [ -n "$(eval echo \$VAR_$v)" ] || { echo "::error::repo variable $v is not set (see docs/AWS_SETUP.md)"; missing=1; }
+          done
+          case "$STACK" in spec2proxy-*) ;; *) echo "::error::stack name must start with spec2proxy-"; missing=1;; esac
+          exit $missing
+        env:
+          VAR_AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          VAR_AWS_REGION: ${{ vars.AWS_REGION }}
+          VAR_AWS_PERMISSIONS_BOUNDARY_ARN: ${{ vars.AWS_PERMISSIONS_BOUNDARY_ARN }}
+          VAR_APPROVAL_EMAIL: ${{ vars.APPROVAL_EMAIL }}
+          VAR_BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+
+      - name: Unit tests and template lint
+        run: |
+          pip install -e ".[dev]" cfn-lint
+          pytest -q
+          cfn-lint --non-zero-exit-code error infra/template.yaml infra/bootstrap/github-oidc-role.yaml
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: spec2proxy-deploy-${{ github.run_id }}
+
+      - name: ECR repositories (keep the last 5 images)
+        run: |
+          policy='{"rules":[{"rulePriority":1,"description":"keep last 5","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+          for repo in "$STEP_REPO" "$LAMBDA_REPO"; do
+            aws ecr describe-repositories --repository-names "$repo" >/dev/null 2>&1 || \
+              aws ecr create-repository --repository-name "$repo" --image-scanning-configuration scanOnPush=true >/dev/null
+            aws ecr put-lifecycle-policy --repository-name "$repo" --lifecycle-policy-text "$policy" >/dev/null
+          done
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push images
+        id: images
+        run: |
+          reg="${{ steps.ecr.outputs.registry }}"
+          tag="${GITHUB_SHA::12}"
+          # --provenance=false: Lambda only accepts single-platform image manifests.
+          docker buildx build --platform linux/amd64 --provenance=false -f Dockerfile \
+            -t "$reg/$STEP_REPO:$tag" --push .
+          docker buildx build --platform linux/amd64 --provenance=false -f Dockerfile.lambda \
+            -t "$reg/$LAMBDA_REPO:$tag" --push .
+          echo "step=$reg/$STEP_REPO:$tag" >> "$GITHUB_OUTPUT"
+          echo "lambda=$reg/$LAMBDA_REPO:$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/setup-sam@v2
+        with: {use-installer: true}
+
+      - name: sam deploy
+        run: |
+          sam deploy \
+            --template-file infra/template.yaml \
+            --stack-name "$STACK" \
+            --region "$AWS_REGION" \
+            --resolve-s3 \
+            --s3-prefix "$STACK" \
+            --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
+            --no-confirm-changeset --no-fail-on-empty-changeset \
+            --tags project=spec2proxy \
+            --parameter-overrides \
+              "ContainerImage=${{ steps.images.outputs.step }}" \
+              "LambdaImage=${{ steps.images.outputs.lambda }}" \
+              "PipelineMode=${{ inputs.pipeline_mode }}" \
+              "ApprovalEmail=${{ vars.APPROVAL_EMAIL }}" \
+              "BudgetEmail=${{ vars.BUDGET_EMAIL }}" \
+              "BudgetLimit=${{ inputs.budget_limit }}" \
+              "BudgetCurrency=${{ inputs.budget_currency }}" \
+              "PermissionsBoundaryArn=${{ vars.AWS_PERMISSIONS_BOUNDARY_ARN }}"
+          aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
+
+  test-batch:
+    needs: deploy
+    if: ${{ inputs.run_test_batch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install boto3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: spec2proxy-test-${{ github.run_id }}
+      - name: Test batch (orders + customers, stops at the prod approval gate)
+        run: python infra/aws/test_batch.py --stack "$STACK" --timeout-minutes 40

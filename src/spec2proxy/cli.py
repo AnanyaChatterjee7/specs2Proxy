@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="spec2proxy")
     p.add_argument("--config", default=None)
     p.add_argument("--work-dir", default=os.environ.get("SPEC2PROXY_WORK_DIR", ".work"))
-    p.add_argument("--mode", default="dry-run", choices=["dry-run", "kong-live", "live", "aws"],
+    p.add_argument("--mode", default="dry-run", choices=["dry-run", "kong-live", "live", "aws", "aws-pilot"],
                    help="kong-live: real Kong deploys + smoke tests, simulated provider track")
     sub = p.add_subparsers(dest="cmd", required=True)
 

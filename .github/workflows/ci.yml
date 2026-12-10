@@ -10,3 +10,4 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python infra/stepfunctions/build_asl.py && git diff --exit-code infra/stepfunctions
       - run: pytest -q
+      - run: pip install cfn-lint && cfn-lint --non-zero-exit-code error infra/template.yaml infra/bootstrap/github-oidc-role.yaml

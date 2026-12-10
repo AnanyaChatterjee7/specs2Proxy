@@ -141,7 +141,9 @@ def _render_brief(manifest: dict[str, Any], generated: dict[str, Any]) -> str:
 
 def get_claude(config_claude: dict[str, Any] | None = None) -> ClaudeJobs:
     cfg = config_claude or {}
-    has_creds = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"))
+    # A secret still holding its placeholder (as created by infra/template.yaml) counts as unset.
+    has_creds = any(os.environ.get(k) and os.environ.get(k) != "REPLACE_ME"
+                    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"))
     if has_creds and os.environ.get("SPEC2PROXY_OFFLINE") != "1":
         try:
             return AnthropicClaude(cfg.get("model", "claude-opus-5-5"), cfg.get("effort", "high"),

@@ -18,14 +18,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'spec_checks')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'spec_checks')"
             }
           ]
         }
@@ -70,14 +70,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'change_manifest')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'change_manifest')"
             }
           ]
         }
@@ -129,14 +129,14 @@
                     "SecurityGroups": [
                       "${SecurityGroupIds}"
                     ],
-                    "AssignPublicIp": "DISABLED"
+                    "AssignPublicIp": "${AssignPublicIp}"
                   }
                 },
                 "Overrides": {
                   "ContainerOverrides": [
                     {
                       "Name": "spec2proxy",
-                      "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'gateway_track')"
+                      "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'gateway_track')"
                     }
                   ]
                 }
@@ -177,14 +177,14 @@
                     "SecurityGroups": [
                       "${SecurityGroupIds}"
                     ],
-                    "AssignPublicIp": "DISABLED"
+                    "AssignPublicIp": "${AssignPublicIp}"
                   }
                 },
                 "Overrides": {
                   "ContainerOverrides": [
                     {
                       "Name": "spec2proxy",
-                      "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'provider_track')"
+                      "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'provider_track')"
                     }
                   ]
                 }
@@ -235,14 +235,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'contract_tests')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'contract_tests')"
             }
           ]
         }
@@ -287,14 +287,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_dev')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_dev')"
             }
           ]
         }
@@ -339,14 +339,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_qa')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_qa')"
             }
           ]
         }
@@ -391,14 +391,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_stage')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_stage')"
             }
           ]
         }
@@ -443,14 +443,14 @@
             "SecurityGroups": [
               "${SecurityGroupIds}"
             ],
-            "AssignPublicIp": "DISABLED"
+            "AssignPublicIp": "${AssignPublicIp}"
           }
         },
         "Overrides": {
           "ContainerOverrides": [
             {
               "Name": "spec2proxy",
-              "Command.$": "States.Array('spec2proxy', '--mode', 'aws', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'evidence_pack')"
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'evidence_pack')"
             }
           ]
         }
