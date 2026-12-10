@@ -10,6 +10,13 @@ Parameters:
     Type: String
     Default: AnanyaChatterjee7/specs2Proxy
     Description: owner/repo allowed to assume the role
+  GitHubRepoWithIds:
+    Type: String
+    Default: AnanyaChatterjee7@49652908/specs2Proxy@1491370490
+    Description: >
+      The same repository as GitHub now writes it in the token's sub claim, with the owner and
+      repository IDs ("owner@ownerId/repo@repoId"). IDs never change, so a deleted and re-created
+      repository with the same name cannot assume the role. The run log of deploy-aws shows it.
   AllowedRefs:
     Type: String
     Default: "*"
@@ -118,7 +125,9 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:${AllowedRefs}"
+                token.actions.githubusercontent.com:sub:
+                  - !Sub "repo:${GitHubRepoWithIds}:${AllowedRefs}"
+                  - !Sub "repo:${GitHubRepo}:${AllowedRefs}"
       Policies:
         - PolicyName: spec2proxy-sam-deploy
           PolicyDocument:

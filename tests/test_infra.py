@@ -80,7 +80,10 @@ def test_bootstrap_role_trusts_only_this_repo():
     t = _template("infra/bootstrap/github-oidc-role.yaml")
     cond = t["Resources"]["DeployRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]
     assert cond["StringEquals"]["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
-    assert cond["StringLike"]["token.actions.githubusercontent.com:sub"] == {"Sub": "repo:${GitHubRepo}:${AllowedRefs}"}
+    assert cond["StringLike"]["token.actions.githubusercontent.com:sub"] == [
+        {"Sub": "repo:${GitHubRepoWithIds}:${AllowedRefs}"},
+        {"Sub": "repo:${GitHubRepo}:${AllowedRefs}"},
+    ]
     assert t["Parameters"]["GitHubRepo"]["Default"] == "AnanyaChatterjee7/specs2Proxy"
     stmts = t["Resources"]["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
     create = next(s for s in stmts if s["Sid"] == "CreateBoundedRoles")
