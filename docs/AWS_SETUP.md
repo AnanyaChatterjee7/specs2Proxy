@@ -96,11 +96,33 @@ Fill in the placeholders in `config/spec2proxy.yaml` too. Then run the workflow 
 `pipeline_mode: aws`. The Kong gateways must be reachable from the internet, because the
 Fargate tasks have no private network path.
 
+## Cost brake: the budget stop
+
+The budget emails at 50% and 100% of the limit, and when the forecast passes 100%. Emails alone
+stop nothing, so the stack also has a **budget stop**: when actual spend reaches 100%, AWS Budgets
+attaches the `spec2proxy-dev-budget-deny` policy (deny everything) to every role the stack runs
+as. Lambdas, Step Functions and Fargate tasks then fail instead of spending. Nothing is deleted.
+
+- Billing data lags by roughly 8 to 24 hours, so the stop limits further spend; it can't undo
+  spend already made. AWS has no hard spending cap.
+- To resume: **Billing and Cost Management > Budgets > spec2proxy-dev-monthly > Actions**, select
+  the action and choose **Reverse**. Or raise the budget and run deploy-aws.
+- It uses the `spec2proxy-budget-action` role from the bootstrap stack. To switch it off, deploy
+  with the template parameter `BudgetStopAction=false`.
+
+## Turning it off: teardown-aws
+
+**Actions > teardown-aws > Run workflow**, enter the stack name (`spec2proxy-dev`) twice, and run.
+It never runs on its own. It empties the spec bucket, lifts a fired budget stop, and deletes the
+stack: state machines, Lambdas, VPC, tables, topic and budget. Cost drops to about zero.
+
+It keeps the bootstrap stack (free) and the ECR images (cents). Run deploy-aws to bring everything
+back in about 10 minutes; stored specs and audit records are lost.
+
 ## Removing everything
 
-1. **S3**: empty the `spec2proxy-dev-specbucket-…` bucket. It's versioned, so tick **Show versions**
-   and delete all of them.
-2. **CloudFormation**: delete `spec2proxy-dev`, then `spec2proxy-bootstrap`.
+1. Run **teardown-aws** (above) to delete `spec2proxy-dev`.
+2. **CloudFormation**: delete the bootstrap stack (`spec2proxy`).
 3. **ECR**: delete the `spec2proxy-step-runner` and `spec2proxy-lambda` repositories.
 4. **Secrets Manager**: the three secrets are scheduled for deletion and disappear after 7 to 30 days.
    You aren't charged while they're pending deletion.

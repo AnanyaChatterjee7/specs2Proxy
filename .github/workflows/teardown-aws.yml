@@ -1,0 +1,76 @@
+name: teardown-aws
+
+# Deletes a Spec2Proxy stack (state machines, Lambdas, VPC, tables, topic, budget) to bring
+# AWS cost to about zero. Runs only when started by hand, and only if "confirm" repeats the
+# stack name. Leaves the bootstrap stack (free) and the ECR images (cents). deploy-aws
+# brings everything back in about 10 minutes; stored specs and audit records are lost.
+on:
+  workflow_dispatch:
+    inputs:
+      stack_name:
+        description: Stack to delete (must start with spec2proxy-)
+        default: spec2proxy-dev
+        required: true
+      confirm:
+        description: Type the stack name again to confirm
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-aws-${{ inputs.stack_name }}
+  cancel-in-progress: false
+
+env:
+  STACK: ${{ inputs.stack_name }}
+
+jobs:
+  teardown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          case "$STACK" in spec2proxy-*) ;; *) echo "::error::stack_name must start with spec2proxy-"; exit 1;; esac
+          if [ "$CONFIRM" != "$STACK" ]; then
+            echo "::error::confirm ('$CONFIRM') does not match stack_name ('$STACK'); nothing deleted"
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: spec2proxy-teardown-${{ github.run_id }}
+
+      - name: Empty the spec bucket (all versions)
+        run: |
+          bucket=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='SpecBucketName'].OutputValue" --output text)
+          if [ -z "$bucket" ] || [ "$bucket" = "None" ]; then echo "no bucket output"; exit 0; fi
+          pip install -q boto3
+          python3 - "$bucket" <<'PY'
+          import sys, boto3
+          b = boto3.resource("s3").Bucket(sys.argv[1])
+          b.object_versions.delete()
+          print("emptied", sys.argv[1])
+          PY
+
+      - name: Lift a fired budget stop (else the roles cannot be deleted)
+        run: |
+          policy="arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):policy/$STACK-budget-deny"
+          for role in $(aws cloudformation list-stack-resources --stack-name "$STACK" \
+              --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role'].PhysicalResourceId" --output text); do
+            aws iam detach-role-policy --role-name "$role" --policy-arn "$policy" 2>/dev/null \
+              && echo "detached budget stop from $role" || true
+          done
+
+      - name: Delete the stack
+        run: |
+          aws cloudformation delete-stack --stack-name "$STACK"
+          aws cloudformation wait stack-delete-complete --stack-name "$STACK"
+          echo "Deleted $STACK. Run deploy-aws to bring it back."

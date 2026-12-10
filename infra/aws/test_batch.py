@@ -10,7 +10,10 @@ In PipelineMode=aws-pilot the external steps (provider agent, quality gates, Kon
 smoke tests) are stand-ins, so this checks the AWS side: Step Functions, Fargate, Lambda,
 DynamoDB, S3, IAM and networking.
 
-Usage: python infra/aws/test_batch.py --stack spec2proxy-dev [--timeout-minutes 40]
+With --leave-waiting the execution is left at the gate, and the script prints the DecideFn
+test events that approve it (one per approver), so the approval path can be tried by hand.
+
+Usage: python infra/aws/test_batch.py --stack spec2proxy-dev [--timeout-minutes 40] [--leave-waiting]
 """
 from __future__ import annotations
 
@@ -54,6 +57,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stack", required=True)
     ap.add_argument("--timeout-minutes", type=int, default=40)
+    ap.add_argument("--leave-waiting", action="store_true",
+                    help="leave the execution waiting at the approval gate and print how to approve it")
     a = ap.parse_args()
 
     session = boto3.session.Session()
@@ -95,11 +100,21 @@ def main() -> int:
     for x in apis:
         print(f"  {x.get('api_id'):<12} {x.get('status'):<20} {x.get('failed_step') or ''} {(x.get('error') or '')[:200]}")
 
+    ok = apis and all(x.get("status") == "ready_for_approval" for x in apis)
+    if a.leave_waiting and ok:
+        print("\nLeft WAITING at the approval gate. To approve, open Lambda > " + out["DecideFunction"]
+              + " > Test and run each event below (set approve to false to reject):")
+        for p in status.get("approvals", []):
+            if p.get("decision") is None:
+                print("  " + json.dumps({"batch_id": batch["batch_id"], "approver": p["approver"],
+                                         "approve": True, "comment": "approved from the console"}))
+        print("TEST BATCH PASSED")
+        return 0
+
     if sfn.describe_execution(executionArn=arn)["status"] == "RUNNING":
         sfn.stop_execution(executionArn=arn, cause="post-deploy test batch: stopped at the approval gate")
         print("stopped the execution at the approval gate (nothing released)")
 
-    ok = apis and all(x.get("status") == "ready_for_approval" for x in apis)
     print("TEST BATCH PASSED" if ok else "TEST BATCH FAILED (see the step logs in CloudWatch: " + out.get("StepLogGroup", "") + ")")
     return 0 if ok else 1
 
