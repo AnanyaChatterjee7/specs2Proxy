@@ -9,6 +9,8 @@
   spec2proxy batch escalate BATCH_ID
   spec2proxy step --batch B --api A --step S      one step (used by the ECS task in Step Functions)
   spec2proxy release --batch B --api A            prod release for one approved API
+  spec2proxy mock-entra [--issuer entra-mock] [--port 8765]   run the mock Entra issuer
+  spec2proxy mock-entra --mint CLIENT_ID [--roles R ...]     print one signed mock token
 """
 from __future__ import annotations
 
@@ -119,6 +121,32 @@ def cmd_release(a) -> int:
     return 0 if run.status == ApiStatus.LIVE else 3
 
 
+def cmd_mock_entra(a) -> int:
+    import yaml
+
+    from .auth.mock_entra import MockEntraIssuer, MockEntraSettings, serve
+    from .config import ROOT
+
+    cfg = load_config(a.config)
+    block = cfg.prupass.get("issuers", {}).get(a.issuer)
+    if not block or block.get("type") != "entra":
+        raise ValueError(f"prupass.issuers.{a.issuer} is not an Entra issuer block")
+    clients_path = Path(a.clients or block.get("clients_file") or "config/mock_entra_clients.yaml")
+    if not clients_path.is_absolute() and not clients_path.exists():
+        clients_path = ROOT / clients_path
+    clients = (yaml.safe_load(clients_path.read_text()) or {}).get("clients", {}) if clients_path.exists() else {}
+    issuer = MockEntraIssuer(MockEntraSettings.from_issuer_config(block, clients), key_file=a.key_file)
+    if a.mint:
+        roles = a.roles if a.roles is not None else (clients.get(a.mint, {}).get("roles") or [])
+        print(issuer.mint(a.mint, roles))
+        return 0
+    print(f"mock Entra issuer for tenant {issuer.settings.tenant_id} on http://{a.host}:{a.port}")
+    print(f"  discovery: http://{a.host}:{a.port}/{issuer.settings.tenant_id}/v2.0/.well-known/openid-configuration")
+    print(f"  clients:   {', '.join(issuer.settings.clients) or '(none)'} from {clients_path}")
+    serve(issuer, a.host, a.port, public_base_url=a.public_url, verbose=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="spec2proxy")
     p.add_argument("--config", default=None)
@@ -165,6 +193,18 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("--batch", required=True)
     rl.add_argument("--api", required=True)
     rl.set_defaults(fn=cmd_release)
+
+    me = sub.add_parser("mock-entra", help="run a mock Microsoft Entra ID issuer (pilot/local only)")
+    me.add_argument("--issuer", default="entra-mock", help="prupass.issuers block to mirror")
+    me.add_argument("--host", default="127.0.0.1", help="bind address (0.0.0.0 to reach it from Kong in Docker)")
+    me.add_argument("--port", type=int, default=8765)
+    me.add_argument("--clients", help="YAML with test clients (default: the block's clients_file)")
+    me.add_argument("--key-file", default=".work/mock-entra-key.pem",
+                    help="signing key, created if missing, so keys survive restarts")
+    me.add_argument("--public-url", help="base URL written into discovery (default: the Host header of each request)")
+    me.add_argument("--mint", metavar="CLIENT_ID", help="print one signed token for this client and exit")
+    me.add_argument("--roles", nargs="*", help="with --mint: app roles to put in the token")
+    me.set_defaults(fn=cmd_mock_entra)
 
     a = p.parse_args(argv)
     try:

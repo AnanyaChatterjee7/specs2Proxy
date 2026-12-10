@@ -13,6 +13,11 @@ Entra ID (OAuth2 access tokens, client-credentials flow):
     iss = https://sts.windows.net/{tenant}/, aud = the API app id URI
 - App-only tokens carry the granted app roles in `roles`. User (delegated) tokens carry
   scopes in `scp`. Route "scopes" in the spec map to Entra app roles by default.
+
+`authority` (optional, default https://login.microsoftonline.com) is the host that serves
+discovery, keys and tokens. Pointing it at the mock issuer (auth/mock_entra.py) is the only
+difference between the `entra-mock` and `entra` issuer blocks: the expected `iss` and `aud`
+keep the real Entra form, because the mock signs tokens that way.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ class IssuerInfo:
     scopes_claim: str         # claim Kong reads required scopes from
     audience: str | None      # expected `aud` claim
     client_credentials_scope: str | None  # fixed scope to request (Entra: <app id uri>/.default)
+    mock: bool = False        # True when `authority` is not the real Entra login host
 
 
 def resolve_issuer(config: Config, env_name: str) -> IssuerInfo:
@@ -43,17 +49,23 @@ def resolve_issuer(config: Config, env_name: str) -> IssuerInfo:
     if kind == "entra":
         tenant = base["tenant_id"]
         version = int(base.get("token_version", 2))
+        authority = str(base.get("authority") or ENTRA_LOGIN).rstrip("/")
         if version == 2:
             issuer = f"{ENTRA_LOGIN}/{tenant}/v2.0"
-            discovery = f"{ENTRA_LOGIN}/{tenant}/v2.0/.well-known/openid-configuration"
+            discovery = f"{authority}/{tenant}/v2.0/.well-known/openid-configuration"
             audience = base.get("api_client_id")
         else:
             issuer = f"https://sts.windows.net/{tenant}/"
-            discovery = f"{ENTRA_LOGIN}/{tenant}/.well-known/openid-configuration"
+            discovery = f"{authority}/{tenant}/.well-known/openid-configuration"
             audience = base.get("api_app_id_uri")
+        mock = authority != ENTRA_LOGIN
+        if mock and env.name in config.prupass.get("mock_issuer_forbidden_envs", ["prod"]):
+            raise ValueError(f"environment {env.name!r} may not use a mock Entra issuer ({authority}); "
+                             f"set its issuer to the real `entra` block")
         return IssuerInfo(
             type="entra", issuer=issuer, discovery=discovery,
-            token_url=f"{ENTRA_LOGIN}/{tenant}/oauth2/v2.0/token",
+            token_url=f"{authority}/{tenant}/oauth2/v2.0/token",
+            mock=mock,
             scopes_claim=base.get("scopes_claim", "roles"),
             audience=audience,
             client_credentials_scope=f"{base['api_app_id_uri'].rstrip('/')}/.default",

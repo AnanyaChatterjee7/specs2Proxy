@@ -16,7 +16,7 @@ def fake_jwt(claims):
 
 
 def test_entra_client_credentials_request(config):
-    url, form = TokenHelper(config, FakeSecrets()).token_request("stage", ["orders.read", "orders.write"])
+    url, form = TokenHelper(config, FakeSecrets()).token_request("prod", ["orders.read", "orders.write"])
     tenant = config.prupass["issuers"]["entra"]["tenant_id"]
     assert url == f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
     assert form["grant_type"] == "client_credentials"

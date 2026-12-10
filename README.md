@@ -96,6 +96,23 @@ Entra-issued PruPass tokens are standard Entra ID (Azure AD) OAuth2 access token
 - **Scopes:** app-only tokens carry permissions in `roles`, so each spec scope maps to an app role on the API app registration. The test client must be granted those roles. Set `scopes_claim: scp` if routes are called with user (delegated) tokens instead.
 - **Per environment:** `environments[].issuer_settings` can override any of these per environment, for example a separate non-prod tenant.
 
+### Mock Entra issuer (pilot)
+
+Until the real tenant and app registrations exist, `stage` uses the `entra-mock` issuer. It's a small local service that behaves like Entra ID for the client-credentials flow:
+
+```
+pip install -e ".[mock-entra]"
+spec2proxy mock-entra --port 8765            # add --host 0.0.0.0 if Kong runs in Docker
+```
+
+- It serves `/{tenant}/v2.0/.well-known/openid-configuration`, the JWKS at `/{tenant}/discovery/v2.0/keys` and `/{tenant}/oauth2/v2.0/token`.
+- Tokens are RS256 JWTs shaped like Entra v2 app-only tokens: real-form `iss` (`https://login.microsoftonline.com/{tenant}/v2.0`), `aud`, `tid`, `azp`, `oid`, `sub`, `roles`, `ver`. So Kong does real signature, issuer, audience and role checks.
+- Test clients and their app roles are in `config/mock_entra_clients.yaml`. The token helper reads the same client from its test-client secret (locally `SPEC2PROXY_STAGE_PRUPASS_TEST_CLIENT`).
+- The signing key is kept in `.work/mock-entra-key.pem`, so Kong's cached JWKS still matches after a restart.
+- `spec2proxy mock-entra --mint spec2proxy-test-client --roles orders.read` prints one token for manual calls.
+- **Switching to real Entra is config only:** change the environment's `issuer: entra-mock` to `issuer: entra`. The only difference between the two blocks is `authority`. A mock issuer is refused for `prod` (`prupass.mock_issuer_forbidden_envs`).
+- **What it can't catch:** problems in the real tenant, such as app registrations, app role assignments, consent and the token version set in the API app manifest.
+
 ## Placeholders to confirm
 
 - **Kong:** Konnect or Enterprise is assumed, because of the `openid-connect` plugin. On OSS, set `kong.auth_plugin: jwt`.

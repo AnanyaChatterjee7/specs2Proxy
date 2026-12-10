@@ -63,6 +63,22 @@ prupass:
       api_client_id: "11111111-1111-1111-1111-111111111111"      # its Application (client) ID = aud of v2 tokens
       token_version: 2        # 2 needs requestedAccessTokenVersion=2 in the API app manifest; else use 1
       scopes_claim: roles     # app-only tokens carry app roles in `roles`; use `scp` for delegated user tokens
+    entra-mock:
+      # Mock Entra issuer for the pilot (spec2proxy mock-entra). Same settings as `entra`;
+      # only `authority` differs. Tokens carry the real Entra iss/aud, Kong does real RS256,
+      # issuer, audience and role checks. To move an environment to real Entra, change its
+      # `issuer: entra-mock` to `issuer: entra` (and fill in the real tenant values above).
+      # `authority` must be reachable from Kong and the token helper: from Kong in Docker on
+      # the same machine use http://host.docker.internal:8765.
+      type: entra
+      authority: "http://localhost:8765"
+      tenant_id: "00000000-0000-0000-0000-000000000000"
+      api_app_id_uri: "api://prupass-apis"
+      api_client_id: "11111111-1111-1111-1111-111111111111"
+      token_version: 2
+      scopes_claim: roles
+      clients_file: "config/mock_entra_clients.yaml"   # test clients and their app roles
+  mock_issuer_forbidden_envs: [prod]   # a mock issuer is refused in these environments
 
 environments:
   # Deploy order. Each env gets its own Kong control plane + upstream + issuer.
@@ -81,7 +97,7 @@ environments:
   - name: stage
     kong_addr: "https://stage.kong-admin.example.com"
     konnect_control_plane: "spec2proxy-stage"
-    issuer: entra
+    issuer: entra-mock      # pilot: mock Entra issuer. Switch to `entra` once the real tenant is set up.
     upstream_url_template: "https://{api}.stage.internal.example.com"
     test_client_secret: "spec2proxy/stage/prupass-test-client"
     # issuer_settings: {tenant_id: "..."}   # optional per-environment override (e.g. a non-prod tenant)

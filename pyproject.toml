@@ -15,7 +15,8 @@ dependencies = [
 [project.optional-dependencies]
 aws = ["boto3>=1.34"]
 claude = ["anthropic>=0.70"]
-dev = ["pytest>=8"]
+mock-entra = ["cryptography>=42"]
+dev = ["pytest>=8", "cryptography>=42"]
 
 [project.scripts]
 spec2proxy = "spec2proxy.cli:main"
