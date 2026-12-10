@@ -122,3 +122,23 @@ def test_deploy_workflow_names_every_image_function():
     wf = (ROOT / ".github/workflows/deploy-aws.yml").read_text(encoding="utf-8")
     listed = set(re.search(r"for fn in ([A-Za-z ]+); do", wf).group(1).split())
     assert listed == image_fns
+
+
+def test_budget_stop_covers_every_role_the_stack_runs_as():
+    t = _template("infra/template.yaml")
+    res = t["Resources"]
+    action = res["BudgetStop"]["Properties"]
+    assert action["ActionType"] == "APPLY_IAM_POLICY" and action["ApprovalModel"] == "AUTOMATIC"
+    assert action["ActionThreshold"] == {"Type": "PERCENTAGE", "Value": 100}
+    deny = res["BudgetDenyPolicy"]["Properties"]["PolicyDocument"]["Statement"][0]
+    assert deny["Effect"] == "Deny" and deny["Action"] == "*"
+    expected = {f"{n}Role" for n, r in res.items() if r["Type"] == "AWS::Serverless::Function"}
+    expected |= {n for n, r in res.items() if r["Type"] == "AWS::IAM::Role"}
+    roles = {r["Ref"] for r in action["Definition"]["IamActionDefinition"]["Roles"]}
+    assert roles == expected
+
+
+def test_teardown_needs_confirmation_and_is_manual_only():
+    wf = yaml.safe_load((ROOT / ".github/workflows/teardown-aws.yml").read_text(encoding="utf-8"))
+    assert list(wf[True]) == ["workflow_dispatch"]
+    assert wf[True]["workflow_dispatch"]["inputs"]["confirm"]["required"] is True

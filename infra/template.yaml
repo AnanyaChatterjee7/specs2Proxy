@@ -35,6 +35,14 @@ Parameters:
     Default: USD
     AllowedValues: [USD, INR]
     Description: USD for AWS Inc. accounts; INR only if the account is billed by AWS India (AISPL)
+  BudgetStopAction:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      true = at 100% of the budget, AWS Budgets attaches a deny-everything policy to this stack's
+      roles, so nothing more runs until you reverse the action. Needs the spec2proxy-budget-action
+      role from infra/bootstrap/github-oidc-role.yaml.
   PermissionsBoundaryArn:
     Type: String
     Default: ""
@@ -45,6 +53,7 @@ Parameters:
 
 Conditions:
   HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
+  HasBudgetStop: !Equals [!Ref BudgetStopAction, "true"]
   # A trailing comma makes the second item "" when only one address is given.
   HasSecondApprovalEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${ApprovalEmail},"]], ""]]
   HasSecondBudgetEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${BudgetEmail},"]], ""]]
@@ -359,6 +368,46 @@ Resources:
             - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
                {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
             - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
+
+  # At 100% of the budget (actual spend), deny everything to every role this stack runs as.
+  # Billing data lags by hours, so this stops further spend; it cannot undo spend already made.
+  BudgetDenyPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Condition: HasBudgetStop
+    Properties:
+      ManagedPolicyName: !Sub "${AWS::StackName}-budget-deny"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Sid: BudgetExceeded, Effect: Deny, Action: "*", Resource: "*"}]
+
+  BudgetStop:
+    Type: AWS::Budgets::BudgetsAction
+    Condition: HasBudgetStop
+    DependsOn: MonthlyBudget
+    Properties:
+      BudgetName: !Sub "${AWS::StackName}-monthly"
+      NotificationType: ACTUAL
+      ActionType: APPLY_IAM_POLICY
+      ActionThreshold: {Type: PERCENTAGE, Value: 100}
+      ApprovalModel: AUTOMATIC
+      ExecutionRoleArn: !Sub "arn:aws:iam::${AWS::AccountId}:role/spec2proxy-budget-action"
+      Definition:
+        IamActionDefinition:
+          PolicyArn: !Ref BudgetDenyPolicy
+          Roles:
+            - !Ref CreateBatchFnRole
+            - !Ref ApisToRunFnRole
+            - !Ref RequestApprovalFnRole
+            - !Ref DecideFnRole
+            - !Ref FinalizeFnRole
+            - !Ref TaskRole
+            - !Ref ExecutionRole
+            - !Ref StatesRole
+      Subscribers: !If
+        - HasSecondBudgetEmail
+        - [{Type: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+           {Type: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+        - [{Type: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
 
 Outputs:
   BatchStateMachineArn: {Value: !Ref BatchStateMachine}
