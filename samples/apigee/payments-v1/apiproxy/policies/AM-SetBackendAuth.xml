@@ -1,0 +1,14 @@
+<AssignMessage async="false" continueOnError="false" enabled="true" name="AM-SetBackendAuth">
+    <DisplayName>AM-SetBackendAuth</DisplayName>
+    <Set>
+        <Headers>
+            <Header name="X-Backend-Client">apigee-payments</Header>
+        </Headers>
+    </Set>
+    <Remove>
+        <Headers>
+            <Header name="Authorization"/>
+        </Headers>
+    </Remove>
+    <AssignTo createNew="false" transport="http" type="request"/>
+</AssignMessage>

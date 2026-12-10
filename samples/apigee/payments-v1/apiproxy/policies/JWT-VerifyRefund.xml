@@ -1,0 +1,13 @@
+<VerifyJWT async="false" continueOnError="false" enabled="true" name="JWT-VerifyRefund">
+    <DisplayName>JWT-VerifyRefund</DisplayName>
+    <Algorithm>RS256</Algorithm>
+    <Source>request.header.authorization</Source>
+    <PublicKey>
+        <JWKS uri="https://idp.example.com/.well-known/jwks.json"/>
+    </PublicKey>
+    <Issuer>https://idp.example.com</Issuer>
+    <Audience>payments</Audience>
+    <AdditionalClaims>
+        <Claim name="scope">payments.write payments.refund</Claim>
+    </AdditionalClaims>
+</VerifyJWT>

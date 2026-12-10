@@ -108,6 +108,17 @@ environments:
     upstream_url_template: "https://{api}.internal.example.com"
     test_client_secret: "spec2proxy/prod/prupass-smoke-client"
 
+apigee:
+  # Phase 0: Apigee -> OAS draft specs for COE review (spec2proxy apigee import).
+  source: local                  # local (folder of exported bundles; stand-in) | api (management API)
+  local_folder: "samples/apigee"
+  flavor: x                      # PLACEHOLDER: x | hybrid | edge
+  org: "your-apigee-org"         # PLACEHOLDER
+  # management_url: "https://apigee.googleapis.com/v1"   # default per flavor
+  api_hub: {project: "", location: ""}   # PLACEHOLDER: set to look up existing specs in API hub
+  public_base_url: "https://api.example.com"            # PLACEHOLDER: host consumers call (servers[].url)
+  prupass_token_url: "https://prupass.example.com/oauth2/token"   # PLACEHOLDER: tokenUrl in drafts
+
 approval:
   timeout_hours: 24             # after this the backup approver is asked
   default_backup_approver: "api-platform-oncall@example.com"   # PLACEHOLDER

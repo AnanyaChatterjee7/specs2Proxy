@@ -85,6 +85,25 @@ The sample batch contains four specs:
 - **API state machine:** one ECS Fargate task per step (`spec2proxy step ...`), with the gateway and provider tracks in a Parallel state. Re-running a failed API starts a new execution, and steps that are already done exit at once.
 - **Data:** state and audit in DynamoDB. Specs in S3. Secrets (GitHub, Konnect, Anthropic and PruPass test clients) in Secrets Manager.
 
+## Phase 0: Apigee to OAS (draft specs for COE review)
+
+The batch pipeline starts from a COE-agreed OpenAPI spec. For APIs that only exist as Apigee proxies, `spec2proxy apigee import` produces the draft:
+
+```
+spec2proxy apigee import payments-v1 --from-dir samples/apigee \
+    --traces samples/apigee/payments-v1.traces.json --owner payments-owner@example.com --out drafts
+```
+
+1. **Existing spec first.** If API hub or the spec store has a spec (locally `<proxy>.spec.yaml`), it is used as is and checked against the proxy. The review report lists the drift: operations the proxy serves that the spec lacks, and the other way round, plus base path mismatches.
+2. **Otherwise from the proxy bundle.** The ProxyEndpoint base path and conditional flows give paths and methods. OAuthV2, VerifyJWT and VerifyAPIKey give the PruPass security and scopes. TargetEndpoints are kept in `x-apigee.targets`. Every policy is recorded per operation in `x-apigee-policies` with its Kong mapping (Quota and SpikeArrest to `rate-limiting`, AssignMessage to `request-transformer`/`response-transformer`, CORS, ResponseCache to `proxy-cache`), or a note when it needs a person (JavaScript, callouts, API keys).
+3. **Schemas from trace samples.** Request and response bodies, path parameter formats and query parameters are inferred from Apigee debug samples, since the bundle has no bodies.
+4. **Claude fills text gaps** (summaries, descriptions, scope descriptions) to COE rules. It can't change paths, operationIds, scopes or security.
+5. **Spec checks run on the draft**, and the output is `<api>.yaml` plus `<api>.review.md`. The report lists every guessed value, the flows that couldn't be converted (OR conditions, JavaRegex paths, `**`) and the policy mapping. Once the COE signs it off, the spec goes into `spec2proxy batch run`.
+
+Choices made for safety: Apigee paths are kept exactly as served, even when they break a COE naming rule, because consumers already call them. A route with no authentication in Apigee is still PruPass-protected in the draft, with a placeholder scope, until the COE marks it public. `x-api-owner` is never guessed.
+
+The management API client (`apigee/mgmt.py`) covers Apigee X/hybrid, Edge and API hub, but hasn't been run against a real org yet. Tests and local runs use a folder of exported bundles (`apigee.source: local`). The sample bundle is in `samples/apigee/payments-v1/`.
+
 ## PruPass with Microsoft Entra ID
 
 Entra-issued PruPass tokens are standard Entra ID (Azure AD) OAuth2 access tokens:

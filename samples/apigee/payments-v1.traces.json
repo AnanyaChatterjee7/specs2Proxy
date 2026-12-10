@@ -1,0 +1,21 @@
+{
+  "note": "Reduced Apigee debug-session samples: path is the suffix after the base path.",
+  "samples": [
+    {"method": "GET", "path": "/payments?status=SETTLED&limit=20", "status": 200, "request_body": null,
+     "response_body": {"items": [{"id": "6f1c2a7e-3b9d-4c1e-9a55-0d2f4b8e1a10", "amount": 125.5, "currency": "GBP", "status": "SETTLED", "createdAt": "2026-11-02T10:15:00Z"}], "next": null}},
+    {"method": "GET", "path": "/payments?status=PENDING", "status": 200, "request_body": null,
+     "response_body": {"items": [], "next": "https://api.example.com/payments/v1/payments?page=2"}},
+    {"method": "GET", "path": "/payments/6f1c2a7e-3b9d-4c1e-9a55-0d2f4b8e1a10", "status": 200, "request_body": null,
+     "response_body": {"id": "6f1c2a7e-3b9d-4c1e-9a55-0d2f4b8e1a10", "amount": 125.5, "currency": "GBP", "status": "SETTLED", "card": {"last4": "4242"}, "createdAt": "2026-11-02T10:15:00Z"}},
+    {"method": "GET", "path": "/payments/0b7e9d2c-55aa-4f3e-8c11-9e2d7a6b4c33", "status": 200, "request_body": null,
+     "response_body": {"id": "0b7e9d2c-55aa-4f3e-8c11-9e2d7a6b4c33", "amount": 9, "currency": "EUR", "status": "PENDING", "createdAt": "2026-11-03T08:00:00Z"}},
+    {"method": "GET", "path": "/payments/0b7e9d2c-55aa-4f3e-8c11-9e2d7a6b4c33", "status": 404, "request_body": null,
+     "response_body": {"code": "NOT_FOUND", "message": "payment not found"}},
+    {"method": "POST", "path": "/payments", "status": 201,
+     "request_body": {"amount": 125.5, "currency": "GBP", "customerEmail": "pat@example.com", "reference": "INV-1001"},
+     "response_body": {"id": "6f1c2a7e-3b9d-4c1e-9a55-0d2f4b8e1a10", "status": "PENDING"}},
+    {"method": "POST", "path": "/payments", "status": 201,
+     "request_body": {"amount": 9, "currency": "EUR", "customerEmail": "sam@example.com"},
+     "response_body": {"id": "0b7e9d2c-55aa-4f3e-8c11-9e2d7a6b4c33", "status": "PENDING"}}
+  ]
+}

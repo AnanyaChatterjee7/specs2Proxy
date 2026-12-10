@@ -1,0 +1,5 @@
+<OAuthV2 async="false" continueOnError="false" enabled="true" name="OAuth-VerifyWrite">
+    <DisplayName>OAuth-VerifyWrite</DisplayName>
+    <Operation>VerifyAccessToken</Operation>
+    <Scope>payments.write</Scope>
+</OAuthV2>

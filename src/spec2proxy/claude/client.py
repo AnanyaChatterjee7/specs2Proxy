@@ -5,6 +5,9 @@
 3. fix_failure_brief      - the brief for a fix attempt after a failed gate (max 2 retries)
 4. evidence_summary       - one-page summary for the API Owner's prod sign-off
 
+Phase 0 (Apigee -> OAS, before a batch): enrich_draft_spec fills text gaps in a draft spec
+reverse-engineered from an Apigee proxy (summaries, descriptions), never its structure.
+
 Jobs 1 and 4 call the Messages API directly. Jobs 2 and 3 produce the prompt the CI
 agent runs with (Claude Code headless in GitHub Actions), because that agent needs the
 provider repo checked out, a shell and the build tools.
@@ -33,6 +36,7 @@ class ClaudeJobs(Protocol):
     def provider_change_brief(self, manifest: dict[str, Any], generated: dict[str, Any]) -> str: ...
     def fix_failure_brief(self, manifest: dict[str, Any], step: str, failure: str, attempt: int) -> str: ...
     def evidence_summary(self, evidence: dict[str, Any]) -> str: ...
+    def enrich_draft_spec(self, draft: dict[str, Any], guesses: list[dict[str, Any]]) -> dict[str, Any]: ...
 
 
 class OfflineClaude:
@@ -58,6 +62,11 @@ class OfflineClaude:
         ok = [a for a in apis if a.get("status") == "ready_for_approval"]
         return (f"Batch {evidence.get('batch_id')}: {len(ok)} of {len(apis)} APIs passed every gate "
                 f"through STAGE and are ready for prod approval. Failed APIs are excluded and listed separately.")
+
+    def enrich_draft_spec(self, draft, guesses):
+        # Offline: no text is invented. The draft keeps its derived summaries and the
+        # COE fills the rest.
+        return {"notes": ["Claude enrichment skipped (offline): summaries are derived from method and path."]}
 
 
 class AnthropicClaude:
@@ -106,6 +115,16 @@ class AnthropicClaude:
 
     def evidence_summary(self, evidence):
         return self._ask(_prompt("evidence_summary"), json.dumps(evidence, indent=2, default=str)[:200000])
+
+    def enrich_draft_spec(self, draft, guesses):
+        user = (f"Draft spec (JSON):\n{json.dumps(draft, indent=2, default=str)[:150000]}\n\n"
+                f"Guessed values (JSON):\n{json.dumps(guesses, indent=2, default=str)[:30000]}")
+        text = self._ask(_prompt("enrich_draft_spec"), user)
+        start, end = text.find("{"), text.rfind("}")
+        try:
+            return json.loads(text[start:end + 1]) if start >= 0 else {}
+        except json.JSONDecodeError:
+            return {"notes": ["Claude's enrichment reply was not valid JSON; nothing applied."]}
 
 
 def _render_brief(manifest: dict[str, Any], generated: dict[str, Any]) -> str:

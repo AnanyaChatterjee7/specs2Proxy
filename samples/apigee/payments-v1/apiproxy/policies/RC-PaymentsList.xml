@@ -1,0 +1,5 @@
+<ResponseCache async="false" continueOnError="false" enabled="false" name="RC-PaymentsList">
+    <DisplayName>RC-PaymentsList</DisplayName>
+    <CacheKey><KeyFragment ref="request.uri"/></CacheKey>
+    <ExpirySettings><TimeoutInSec>60</TimeoutInSec></ExpirySettings>
+</ResponseCache>

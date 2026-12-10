@@ -1,0 +1,55 @@
+<ProxyEndpoint name="default">
+    <PreFlow name="PreFlow">
+        <Request>
+            <Step><Name>SA-SpikeArrest</Name></Step>
+            <Step><Name>Quota-PerClient</Name></Step>
+        </Request>
+        <Response/>
+    </PreFlow>
+    <Flows>
+        <Flow name="ListPayments">
+            <Description>List payments for the calling client</Description>
+            <Request><Step><Name>OAuth-VerifyRead</Name></Step></Request>
+            <Response><Step><Name>RC-PaymentsList</Name></Step></Response>
+            <Condition>(proxy.pathsuffix MatchesPath "/payments") and (request.verb = "GET")</Condition>
+        </Flow>
+        <Flow name="get-payment">
+            <Request><Step><Name>OAuth-VerifyRead</Name></Step></Request>
+            <Response><Step><Name>JS-MaskCardNumber</Name></Step></Response>
+            <Condition>(proxy.pathsuffix MatchesPath "/payments/*") and (request.verb = "GET")</Condition>
+        </Flow>
+        <Flow name="CreatePayment">
+            <Request><Step><Name>OAuth-VerifyWrite</Name></Step></Request>
+            <Response><Step><Name>AM-AddCorrelationId</Name></Step></Response>
+            <Condition>(proxy.pathsuffix MatchesPath "/payments") and (request.verb = "POST")</Condition>
+        </Flow>
+        <Flow name="Flow-4">
+            <Request><Step><Name>JWT-VerifyRefund</Name></Step></Request>
+            <Response/>
+            <Condition>(proxy.pathsuffix MatchesPath "/payments/*/refunds") and (request.verb = "POST")</Condition>
+        </Flow>
+        <Flow name="Health">
+            <Request/>
+            <Response/>
+            <Condition>(proxy.pathsuffix = "/health") and (request.verb = "GET")</Condition>
+        </Flow>
+        <Flow name="AdminReports">
+            <Request><Step><Name>OAuth-VerifyWrite</Name></Step></Request>
+            <Response/>
+            <Condition>(proxy.pathsuffix JavaRegex "/admin/reports/[0-9]{4}") and (request.verb = "GET")</Condition>
+        </Flow>
+        <Flow name="LegacyLookup">
+            <Request/>
+            <Response/>
+            <Condition>(proxy.pathsuffix MatchesPath "/lookup") or (proxy.pathsuffix MatchesPath "/search")</Condition>
+        </Flow>
+    </Flows>
+    <PostFlow name="PostFlow"><Request/><Response/></PostFlow>
+    <HTTPProxyConnection>
+        <BasePath>/payments/v1</BasePath>
+        <VirtualHost>secure</VirtualHost>
+    </HTTPProxyConnection>
+    <RouteRule name="default">
+        <TargetEndpoint>payments-backend</TargetEndpoint>
+    </RouteRule>
+</ProxyEndpoint>

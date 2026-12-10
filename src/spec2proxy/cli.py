@@ -9,6 +9,8 @@
   spec2proxy batch escalate BATCH_ID
   spec2proxy step --batch B --api A --step S      one step (used by the ECS task in Step Functions)
   spec2proxy release --batch B --api A            prod release for one approved API
+  spec2proxy apigee import PROXY [--bundle ZIP|DIR] [--traces JSON] [--owner EMAIL] [--out DIR]
+                                                  Phase 0: draft OAS from an Apigee proxy for COE review
   spec2proxy mock-entra [--issuer entra-mock] [--port 8765]   run the mock Entra issuer
   spec2proxy mock-entra --mint CLIENT_ID [--roles R ...]     print one signed mock token
 """
@@ -121,6 +123,28 @@ def cmd_release(a) -> int:
     return 0 if run.status == ApiStatus.LIVE else 3
 
 
+def cmd_apigee(a) -> int:
+    from .apigee.importer import draft_options, import_proxy, write_outputs
+    from .apigee.mgmt import BundleFileSource, get_source
+    from .apigee.traces import load_samples
+
+    cfg = load_config(a.config)
+    settings = cfg.raw.get("apigee", {}) or {}
+    source = BundleFileSource(a.bundle, a.spec) if a.bundle else get_source(settings, a.from_dir)
+    samples = load_samples(a.traces) if a.traces else None
+    opts = draft_options(cfg, api_owner=a.owner, backup_approver=a.backup_approver, api_id=a.api_id)
+    claude = None if a.no_claude else get_claude(cfg.claude)
+    result = import_proxy(a.proxy, source, cfg, claude=claude, samples=samples, revision=a.revision,
+                          options=opts, prefer_existing=not a.ignore_existing)
+    spec_path, report_path = write_outputs(result, a.out)
+    errors = sum(1 for f in result.findings if f.severity == "error")
+    print(f"{result.api_id}: draft from {result.source} -> {spec_path}")
+    print(f"  review report: {report_path}")
+    print(f"  {len(result.guesses)} guessed value(s), {len(result.unmapped_flows)} unmapped flow(s), "
+          f"{len(result.drift)} drift item(s), spec checks: {errors} error(s)")
+    return 0
+
+
 def cmd_mock_entra(a) -> int:
     import yaml
 
@@ -193,6 +217,23 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("--batch", required=True)
     rl.add_argument("--api", required=True)
     rl.set_defaults(fn=cmd_release)
+
+    ap = sub.add_parser("apigee", help="Phase 0: Apigee proxy -> draft OpenAPI spec")
+    aps = ap.add_subparsers(dest="action", required=True)
+    ai = aps.add_parser("import")
+    ai.add_argument("proxy", help="Apigee proxy name")
+    ai.add_argument("--bundle", help="exported proxy bundle (zip or unpacked folder)")
+    ai.add_argument("--spec", help="with --bundle: an existing spec to check against the bundle")
+    ai.add_argument("--from-dir", help="folder of bundles/specs/traces (local source)")
+    ai.add_argument("--revision")
+    ai.add_argument("--traces", help="JSON trace samples for schema inference")
+    ai.add_argument("--owner", help="x-api-owner for the draft")
+    ai.add_argument("--backup-approver")
+    ai.add_argument("--api-id", help="override the derived x-api-id")
+    ai.add_argument("--out", default="drafts", help="output folder for the draft spec and review report")
+    ai.add_argument("--ignore-existing", action="store_true", help="reverse-engineer even if a spec exists")
+    ai.add_argument("--no-claude", action="store_true", help="skip Claude enrichment")
+    ap.set_defaults(fn=cmd_apigee)
 
     me = sub.add_parser("mock-entra", help="run a mock Microsoft Entra ID issuer (pilot/local only)")
     me.add_argument("--issuer", default="entra-mock", help="prupass.issuers block to mirror")
