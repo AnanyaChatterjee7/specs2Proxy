@@ -48,8 +48,8 @@ These are variables, not secrets, because none of them is a credential.
 | `AWS_ROLE_ARN` | `DeployRoleArn` from step 2 |
 | `AWS_PERMISSIONS_BOUNDARY_ARN` | `PermissionsBoundaryArn` from step 2 |
 | `AWS_REGION` | your region, e.g. `ap-south-1` |
-| `APPROVAL_EMAIL` | the address that should get prod-approval emails |
-| `BUDGET_EMAIL` | the address that should get budget alerts |
+| `APPROVAL_EMAIL` | who gets prod-approval emails: one address, or two separated by a comma |
+| `BUDGET_EMAIL` | who gets budget alerts: one address, or two separated by a comma |
 
 ## 4. Make the workflow runnable
 
@@ -75,8 +75,8 @@ branches too. Until then, the workflow won't appear under the Actions tab.
 
 ## 6. Confirm two emails
 
-- **AWS Notification - Subscription Confirmation** (SNS) goes to `APPROVAL_EMAIL`. Click
-  **Confirm subscription**, or approval notifications won't arrive. The test batch sends one
+- **AWS Notification - Subscription Confirmation** (SNS) goes to each `APPROVAL_EMAIL` address.
+  Each one must click **Confirm subscription**, or approval notifications won't arrive there. The test batch sends one
   approval email per run.
 - Budget alerts need no confirmation. They arrive at 50% and 100% of the budget, and when the
   forecast goes over it.

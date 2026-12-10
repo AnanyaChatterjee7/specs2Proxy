@@ -6,8 +6,8 @@
 #   AWS_ROLE_ARN                  DeployRoleArn output of the bootstrap stack
 #   AWS_REGION                    e.g. ap-south-1
 #   AWS_PERMISSIONS_BOUNDARY_ARN  PermissionsBoundaryArn output of the bootstrap stack
-#   APPROVAL_EMAIL                gets prod-approval notifications
-#   BUDGET_EMAIL                  gets AWS Budget alerts
+#   APPROVAL_EMAIL                gets prod-approval notifications (one or two, comma-separated)
+#   BUDGET_EMAIL                  gets AWS Budget alerts (one or two, comma-separated)
 name: deploy-aws
 
 on:
@@ -118,7 +118,13 @@ jobs:
         with: {use-installer: true}
 
       - name: sam deploy
+        env:
+          APPROVAL_EMAIL: ${{ vars.APPROVAL_EMAIL }}
+          BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
         run: |
+          # "a@x.com, b@y.com" -> "a@x.com,b@y.com" (the template splits on commas)
+          approval=$(echo "$APPROVAL_EMAIL" | tr -d ' ')
+          budget=$(echo "$BUDGET_EMAIL" | tr -d ' ')
           sam deploy \
             --template-file infra/template.yaml \
             --stack-name "$STACK" \
@@ -132,8 +138,8 @@ jobs:
               "ContainerImage=${{ steps.images.outputs.step }}" \
               "LambdaImage=${{ steps.images.outputs.lambda }}" \
               "PipelineMode=${{ inputs.pipeline_mode }}" \
-              "ApprovalEmail=${{ vars.APPROVAL_EMAIL }}" \
-              "BudgetEmail=${{ vars.BUDGET_EMAIL }}" \
+              "ApprovalEmail=$approval" \
+              "BudgetEmail=$budget" \
               "BudgetLimit=${{ inputs.budget_limit }}" \
               "BudgetCurrency=${{ inputs.budget_currency }}" \
               "PermissionsBoundaryArn=${{ vars.AWS_PERMISSIONS_BOUNDARY_ARN }}"

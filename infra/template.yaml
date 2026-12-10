@@ -22,10 +22,10 @@ Parameters:
       gates (no external access needed). aws = real integrations (needs the secrets filled in).
   ApprovalEmail:
     Type: String
-    Description: Address subscribed to prod-approval notifications (confirm the SNS email)
+    Description: One or two addresses, comma-separated, subscribed to prod-approval notifications (each confirms the SNS email)
   BudgetEmail:
     Type: String
-    Description: Address that gets the AWS Budget alerts
+    Description: One or two addresses, comma-separated, that get the AWS Budget alerts
   BudgetLimit:
     Type: Number
     Default: 12
@@ -45,6 +45,9 @@ Parameters:
 
 Conditions:
   HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
+  # A trailing comma makes the second item "" when only one address is given.
+  HasSecondApprovalEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${ApprovalEmail},"]], ""]]
+  HasSecondBudgetEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${BudgetEmail},"]], ""]]
 
 Globals:
   Function:
@@ -141,7 +144,14 @@ Resources:
     Properties:
       TopicName: !Sub "${AWS::StackName}-approvals"
       Subscription:
-        - {Protocol: email, Endpoint: !Ref ApprovalEmail}
+        - {Protocol: email, Endpoint: !Select [0, !Split [",", !Ref ApprovalEmail]]}
+  ApprovalSubscription2:
+    Type: AWS::SNS::Subscription
+    Condition: HasSecondApprovalEmail
+    Properties:
+      TopicArn: !Ref ApprovalTopic
+      Protocol: email
+      Endpoint: !Select [1, !Split [",", !Ref ApprovalEmail]]
 
   SpecBucket:
     Type: AWS::S3::Bucket
@@ -332,11 +342,23 @@ Resources:
         BudgetLimit: {Amount: !Ref BudgetLimit, Unit: !Ref BudgetCurrency}
       NotificationsWithSubscribers:
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
-          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
-          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
         - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
-          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref BudgetEmail}]
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
 
 Outputs:
   BatchStateMachineArn: {Value: !Ref BatchStateMachine}
