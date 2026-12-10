@@ -110,3 +110,15 @@ def test_aws_pilot_mode_uses_stand_ins(monkeypatch, tmp_path):
     assert type(svc.deployer).__name__ == "DryRunDeployer" and type(svc.agent).__name__ == "DryRunAgent"
     assert type(svc.claude).__name__ == "OfflineClaude"
     assert svc.gateway_repo.remote is None
+
+
+def test_deploy_workflow_names_every_image_function():
+    import re
+    t = _template("infra/template.yaml")
+    image_fns = {
+        name for name, r in t["Resources"].items()
+        if r["Type"] == "AWS::Serverless::Function" and r["Properties"].get("PackageType") == "Image"
+    }
+    wf = (ROOT / ".github/workflows/deploy-aws.yml").read_text(encoding="utf-8")
+    listed = set(re.search(r"for fn in ([A-Za-z ]+); do", wf).group(1).split())
+    assert listed == image_fns

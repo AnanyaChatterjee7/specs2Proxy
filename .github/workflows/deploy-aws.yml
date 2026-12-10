@@ -146,11 +146,21 @@ jobs:
         env:
           APPROVAL_EMAIL: ${{ vars.APPROVAL_EMAIL }}
           BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+          LAMBDA_IMAGE: ${{ steps.images.outputs.lambda }}
         run: |
           # "a@x.com, b@y.com" -> "a@x.com,b@y.com" (the template splits on commas)
           approval=$(echo "$APPROVAL_EMAIL" | tr -d ' ')
           budget=$(echo "$BUDGET_EMAIL" | tr -d ' ')
+          # SAM wants an ECR repository for every image function, even though each one takes
+          # its image from the LambdaImage parameter. Keep this list in step with the template
+          # (tests/test_infra.py checks it).
+          lambda_repo="${LAMBDA_IMAGE%:*}"
+          repos=()
+          for fn in CreateBatchFn ApisToRunFn RequestApprovalFn DecideFn FinalizeFn; do
+            repos+=(--image-repositories "$fn=$lambda_repo")
+          done
           sam deploy \
+            "${repos[@]}" \
             --template-file infra/template.yaml \
             --stack-name "$STACK" \
             --region "$AWS_REGION" \
