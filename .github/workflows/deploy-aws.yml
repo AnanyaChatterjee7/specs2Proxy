@@ -10,7 +10,13 @@
 #   BUDGET_EMAIL                  gets AWS Budget alerts (one or two, comma-separated)
 name: deploy-aws
 
+# Runs automatically after spec2proxy-ci passes on main (deploys to spec2proxy-dev with the
+# defaults below), or by hand with Run workflow to choose the inputs.
 on:
+  workflow_run:
+    workflows: [spec2proxy-ci]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       stack_name:
@@ -39,23 +45,35 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-aws-${{ inputs.stack_name }}
+  group: deploy-aws-${{ inputs.stack_name || 'spec2proxy-dev' }}
   cancel-in-progress: false
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
-  STACK: ${{ inputs.stack_name }}
+  STACK: ${{ inputs.stack_name || 'spec2proxy-dev' }}
+  PIPELINE_MODE: ${{ inputs.pipeline_mode || 'aws-pilot' }}
+  BUDGET_LIMIT: ${{ inputs.budget_limit || '12' }}
+  BUDGET_CURRENCY: ${{ inputs.budget_currency || 'USD' }}
+  # The commit CI tested (workflow_run), or the chosen branch (Run workflow).
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
   STEP_REPO: spec2proxy-step-runner
   LAMBDA_REPO: spec2proxy-lambda
 
 jobs:
   deploy:
+    # Automatic runs only after a green CI run from a push to main (not from forks or PRs).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
       stack: ${{ env.STACK }}
     steps:
       - uses: actions/checkout@v4
+        with: {ref: "${{ env.DEPLOY_SHA }}"}
 
       - name: Check settings
         run: |
@@ -105,7 +123,7 @@ jobs:
         id: images
         run: |
           reg="${{ steps.ecr.outputs.registry }}"
-          tag="${GITHUB_SHA::12}"
+          tag="${DEPLOY_SHA::12}"
           # --provenance=false: Lambda only accepts single-platform image manifests.
           docker buildx build --platform linux/amd64 --provenance=false -f Dockerfile \
             -t "$reg/$STEP_REPO:$tag" --push .
@@ -137,22 +155,24 @@ jobs:
             --parameter-overrides \
               "ContainerImage=${{ steps.images.outputs.step }}" \
               "LambdaImage=${{ steps.images.outputs.lambda }}" \
-              "PipelineMode=${{ inputs.pipeline_mode }}" \
+              "PipelineMode=$PIPELINE_MODE" \
               "ApprovalEmail=$approval" \
               "BudgetEmail=$budget" \
-              "BudgetLimit=${{ inputs.budget_limit }}" \
-              "BudgetCurrency=${{ inputs.budget_currency }}" \
+              "BudgetLimit=$BUDGET_LIMIT" \
+              "BudgetCurrency=$BUDGET_CURRENCY" \
               "PermissionsBoundaryArn=${{ vars.AWS_PERMISSIONS_BOUNDARY_ARN }}"
           aws cloudformation describe-stacks --stack-name "$STACK" \
             --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
 
   test-batch:
     needs: deploy
-    if: ${{ inputs.run_test_batch }}
+    # Automatic deploys always run the test batch; manual runs follow the checkbox.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_test_batch }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with: {ref: "${{ env.DEPLOY_SHA }}"}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install boto3

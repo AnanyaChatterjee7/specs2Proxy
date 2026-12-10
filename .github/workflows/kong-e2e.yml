@@ -1,6 +1,6 @@
 # Workflow for the Spec2Proxy repo itself: unit tests, then the end-to-end proof on real
 # Kong OSS gateways (infra/kong-local/e2e.sh). GitHub-hosted Ubuntu runners have Docker.
-# Copy to .github/workflows/kong-e2e.yml.
+# Runs on every pull request and every push to main.
 name: kong-e2e
 on:
   pull_request:

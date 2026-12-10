@@ -73,6 +73,13 @@ branches too. Until then, the workflow won't appear under the Actions tab.
    DEV, QA and STAGE on Fargate, then stops at the prod approval gate, so nothing is released. It
    passes when the log ends with `TEST BATCH PASSED`.
 
+## Automatic deploys
+
+After the first run, every merge into `main` deploys to `spec2proxy-dev` on its own, once
+`spec2proxy-ci` passes. It uses the defaults (`aws-pilot`, test batch on, $12 budget). Use
+**Run workflow** when you want different inputs. To turn automatic deploys off, remove the
+`workflow_run` trigger from `.github/workflows/deploy-aws.yml`.
+
 ## 6. Confirm two emails
 
 - **AWS Notification - Subscription Confirmation** (SNS) goes to each `APPROVAL_EMAIL` address.
