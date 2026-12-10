@@ -27,10 +27,18 @@ on:
         type: choice
         options: [aws-pilot, aws]
         default: aws-pilot
+      deploy:
+        description: Deploy (untick to only run a test batch against the existing stack)
+        type: boolean
+        default: true
       run_test_batch:
         description: Run a test batch after deploying
         type: boolean
         default: true
+      leave_waiting:
+        description: Leave the test batch waiting at the prod approval gate (to try approving by hand)
+        type: boolean
+        default: false
       budget_limit:
         description: Monthly budget (12 USD is about 1,000 INR)
         default: "12"
@@ -63,7 +71,7 @@ jobs:
   deploy:
     # Automatic runs only after a green CI run from a push to main (not from forks or PRs).
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy) ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
@@ -183,8 +191,13 @@ jobs:
 
   test-batch:
     needs: deploy
-    # Automatic deploys always run the test batch; manual runs follow the checkbox.
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_test_batch }}
+    # Automatic deploys always run the test batch; manual runs follow the checkbox, and can
+    # run it alone (deploy unticked) against the existing stack.
+    if: >-
+      !cancelled() &&
+      (needs.deploy.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && !inputs.deploy && needs.deploy.result == 'skipped')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.run_test_batch)
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -199,4 +212,4 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: spec2proxy-test-${{ github.run_id }}
       - name: Test batch (orders + customers, stops at the prod approval gate)
-        run: python infra/aws/test_batch.py --stack "$STACK" --timeout-minutes 40
+        run: python infra/aws/test_batch.py --stack "$STACK" --timeout-minutes 40 ${{ inputs.leave_waiting && '--leave-waiting' || '' }}
