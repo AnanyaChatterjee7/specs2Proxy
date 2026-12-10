@@ -99,6 +99,13 @@ jobs:
           pytest -q
           cfn-lint --non-zero-exit-code error infra/template.yaml infra/bootstrap/github-oidc-role.yaml
 
+      # Prints only the token's identity claims (never the token), to match the role's trust policy.
+      - name: Show the identity GitHub presents to AWS
+        run: |
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          TOK="$tok" python3 -c 'import os,json,base64; p=os.environ["TOK"].split(".")[1]; c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print(json.dumps({k:c.get(k) for k in ["sub","aud","iss","repository","ref","job_workflow_ref"]},indent=1))'
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
