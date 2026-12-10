@@ -56,6 +56,39 @@ The sample batch contains four specs:
 - `payments` breaks COE and PruPass rules.
 - `accounts` has breaking changes without a new major version.
 
+## Real Kong gateways (Kong OSS, no license, no Docker Desktop)
+
+`--mode kong-live` with `config/spec2proxy.kong-oss-local.yaml` makes the DEV, QA and STAGE deploys and smoke tests real. Each deploy runs `deck gateway validate`, `diff` and `sync --select-tag` against a real Kong 3.9 OSS gateway. Each smoke test then calls that gateway with real PruPass tokens from the mock Entra issuer. The provider track (CI agent, quality gates) and the prod traffic flag are still simulated in this mode.
+
+```bash
+infra/kong-local/e2e.sh        # everything below, plus key rotation, with PASS/FAIL per check
+```
+
+Or step by step (any Linux host with Docker, a CI runner or a cloud workspace):
+
+```bash
+infra/kong-local/up.sh                              # Kong OSS x3: dev :8443, qa :8543, stage :8643 (admin :8001/:8101/:8201)
+spec2proxy mock-entra &                             # mock Entra ID issuer on :8765
+spec2proxy mock-upstream samples/specs &            # spec-shaped provider stand-in on :8780
+export SPEC2PROXY_LOCAL_PRUPASS_TEST_CLIENT='{"client_id": "spec2proxy-test-client", "client_secret": "mock-secret-change-me"}'
+export SPEC2PROXY_LOCAL_PRUPASS_NOROLE_CLIENT='{"client_id": "spec2proxy-norole-client", "client_secret": "mock-norole-secret"}'
+spec2proxy --mode kong-live --config config/spec2proxy.kong-oss-local.yaml batch run samples/specs --baseline-dir samples/baselines
+```
+
+How PruPass tokens are checked on Kong OSS, which has no `openid-connect`:
+
+| Check | Done by | Failure |
+|---|---|---|
+| RS256 signature, `exp`, `nbf` | bundled `jwt` plugin. The key is looked up by the token header's `kid`, and only the `Authorization` header is read | 401 |
+| `iss` and `aud` | `spec2proxy-claims`, a small custom plugin (`kong-plugins/`) | 401 |
+| required roles/scopes (Entra `roles`) | `spec2proxy-claims` | 403 |
+
+- **JWKS sync** (`spec2proxy jwks-sync --env stage`) reads the issuer's discovery document and JWKS. It writes each RS256 signing key as a `jwt_secret` keyed by `kid` on one consumer per issuer, then runs `deck gateway sync` scoped to that consumer's tag. Several keys can be live at once, so a key rotation needs no downtime. Keys that leave the JWKS are removed. An empty key set is refused. The deployer runs the sync before each environment's deploys. Also run it on a schedule (hourly is plenty for Entra) so a rotation between deploys is picked up.
+- **Smoke tests** check, for each read operation: no token gives 401, a token without the route's roles gives 403 (when the environment sets `negative_test_client_secret`), and the test client's token gives a status and body that match the spec.
+- **Why Postgres and not DB-less:** DB-less Kong rejects Admin API writes (HTTP 405), so `deck gateway sync --select-tag` (one API at a time, others untouched) can't run against it. Konnect control planes and DB-backed Kong both accept it.
+- **Moving to real Entra:** set the environment's `issuer` to `entra` and fill in the tenant values. Nothing in the gateway changes.
+- **Moving to Konnect or Enterprise:** use the base config (`auth_plugin: openid-connect`). The generator and policy gates switch to the single `openid-connect` plugin.
+
 ## Layout
 
 | Path | What |
@@ -64,7 +97,10 @@ The sample batch contains four specs:
 | `src/spec2proxy/gateway/` | decK generator (env values filled at deploy time), policy gates, gateway repo commits |
 | `src/spec2proxy/provider/` | DTO and interface generator, CI agent dispatcher, quality gates |
 | `src/spec2proxy/contract/` | Static contract (gateway and provider match the spec), live contract (PruPass token, 401 without token, JSON schema) |
-| `src/spec2proxy/deploy/` | decK deploy per environment, smoke tests, progressive prod release with rollback |
+| `src/spec2proxy/deploy/` | decK deploy per environment (with JWKS sync on Kong OSS), smoke tests (401/403/2xx), upstream stand-in, progressive prod release with rollback |
+| `src/spec2proxy/auth/jwks_sync.py` | Kong OSS: issuer JWKS -> `jwt_secrets` by `kid` (decK file + scoped sync) |
+| `kong-plugins/` | `spec2proxy-claims` Kong plugin (Lua): issuer, audience and role checks after `jwt` |
+| `infra/kong-local/` | Kong 3.9 OSS for dev/qa/stage in Docker (`up.sh`, `down.sh`), and `e2e.sh`, the end-to-end proof |
 | `src/spec2proxy/orchestrator/` | Per-API pipeline and the batch runner |
 | `src/spec2proxy/auth/token_helper.py` | Fetches PruPass test JWTs per environment (ForgeRock or Entra, client credentials) |
 | `src/spec2proxy/state/store.py` | State DB: SQLite locally, DynamoDB in AWS, plus the audit log |

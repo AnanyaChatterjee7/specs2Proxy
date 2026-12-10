@@ -23,13 +23,13 @@ from ..secrets import SecretsProvider
 class TokenHelper:
     def __init__(self, config: Config, secrets: SecretsProvider):
         self.config, self.secrets = config, secrets
-        self._cache: dict[tuple[str, str], tuple[str, float]] = {}
+        self._cache: dict[tuple[str, str, str], tuple[str, float]] = {}
         self._lock = threading.Lock()
 
-    def token_request(self, env_name: str, scopes: list[str]) -> tuple[str, dict[str, str]]:
+    def token_request(self, env_name: str, scopes: list[str], secret_id: str | None = None) -> tuple[str, dict[str, str]]:
         env = self.config.env(env_name)
         iss = resolve_issuer(self.config, env_name)
-        creds = json.loads(self.secrets.get(env.test_client_secret))
+        creds = json.loads(self.secrets.get(secret_id or env.test_client_secret))
         form = {"grant_type": "client_credentials",
                 "client_id": creds["client_id"], "client_secret": creds["client_secret"]}
         if iss.type == "entra":
@@ -56,13 +56,17 @@ class TokenHelper:
             problems.append(f"test client lacks {sorted(missing)} in `{iss.scopes_claim}`")
         return problems
 
-    def get(self, env_name: str, scopes: list[str]) -> str:
-        key = (env_name, " ".join(sorted(scopes)))
+    def get_with(self, env_name: str, secret_id: str, scopes: list[str] | None = None) -> str:
+        """A token for another test client (e.g. one without the API's roles, for 403 checks)."""
+        return self.get(env_name, scopes or [], secret_id=secret_id)
+
+    def get(self, env_name: str, scopes: list[str], secret_id: str | None = None) -> str:
+        key = (env_name, " ".join(sorted(scopes)), secret_id or "")
         with self._lock:
             hit = self._cache.get(key)
             if hit and hit[1] > time.time() + 60:
                 return hit[0]
-        url, form = self.token_request(env_name, scopes)
+        url, form = self.token_request(env_name, scopes, secret_id)
         req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode(), method="POST",
                                      headers={"Content-Type": "application/x-www-form-urlencoded"})
         with urllib.request.urlopen(req, timeout=30) as r:

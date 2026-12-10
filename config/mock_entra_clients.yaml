@@ -11,3 +11,6 @@ clients:
   spec2proxy-readonly-client:      # for negative tests: has read roles only
     client_secret: "mock-readonly-secret"
     roles: [accounts.read, customers.read, orders.read]
+  spec2proxy-norole-client:        # for 403 smoke checks: a valid client with none of the API roles
+    client_secret: "mock-norole-secret"
+    roles: [reports.read]

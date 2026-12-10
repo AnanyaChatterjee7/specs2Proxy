@@ -42,11 +42,41 @@ def _route_name(api_id: str, op: dict[str, Any]) -> str:
     return re.sub(r"[^a-z0-9-]+", "-", f"{api_id}-{slug}").strip("-")
 
 
-def auth_plugin(config: Config, prefix: str, scopes: list[str], tag: str) -> dict[str, Any]:
+CLAIMS_PLUGIN = "spec2proxy-claims"
+
+
+def auth_plugins(config: Config, prefix: str, scopes: list[str], tag: str) -> list[dict[str, Any]]:
+    """The PruPass plugins for one protected route.
+
+    openid-connect (Konnect / Enterprise): one plugin does signature (JWKS from discovery),
+    issuer, audience and scope checks.
+
+    jwt (Kong OSS): the bundled `jwt` plugin checks the RS256 signature, exp and nbf. It looks
+    the key up by the token header's `kid` (claims are tried first, and Entra/ForgeRock
+    access tokens carry no `kid` claim) in jwt_secrets that `spec2proxy jwks-sync` writes from
+    the issuer's JWKS, so several keys can be live during a rotation. Then the small custom
+    plugin `spec2proxy-claims` (kong-plugins/) checks issuer and audience (401) and the
+    required roles/scopes (403).
+    """
     if config.kong.get("auth_plugin", "openid-connect") == "jwt":
-        # Kong OSS fallback: JWT signature check via consumers; scopes enforced upstream.
-        return {"name": "jwt", "tags": [tag], "config": {"claims_to_verify": ["exp"], "key_claim_name": "iss"}}
-    return {
+        return [
+            {"name": "jwt", "tags": [tag], "config": {
+                "key_claim_name": "kid",
+                "claims_to_verify": ["exp", "nbf"],
+                "header_names": ["authorization"],
+                "uri_param_names": [],
+                "cookie_names": [],
+                "secret_is_base64": False,
+                "run_on_preflight": True,
+            }},
+            {"name": CLAIMS_PLUGIN, "tags": [tag], "config": {
+                "allowed_issuers": [f'${{{{ env "{prefix}_PRUPASS_ISS" }}}}'],
+                "audiences": [f'${{{{ env "{prefix}_PRUPASS_AUDIENCE" }}}}'],
+                "roles_claim": f'${{{{ env "{prefix}_PRUPASS_SCOPES_CLAIM" }}}}',
+                "required_roles": sorted(scopes),
+            }},
+        ]
+    return [{
         "name": "openid-connect",
         "tags": [tag],
         "config": {
@@ -61,7 +91,7 @@ def auth_plugin(config: Config, prefix: str, scopes: list[str], tag: str) -> dic
             "verify_signature": True,
             "verify_claims": True,
         },
-    }
+    }]
 
 
 def generate_deck(manifest: dict[str, Any], config: Config) -> dict[str, Any]:
@@ -82,7 +112,7 @@ def generate_deck(manifest: dict[str, Any], config: Config) -> dict[str, Any]:
             "tags": [tag, f"operation:{op['operation_id']}"],
         }
         if not op.get("public"):
-            route["plugins"] = [auth_plugin(config, prefix, op["scopes"], tag)]
+            route["plugins"] = auth_plugins(config, prefix, op["scopes"], tag)
         routes.append(route)
 
     service_plugins = [

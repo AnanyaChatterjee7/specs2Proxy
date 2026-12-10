@@ -1,0 +1,48 @@
+# Profile: real Kong OSS gateways for DEV, QA and STAGE (infra/kong-local), mock Entra issuer.
+#
+# Only what differs from spec2proxy.yaml is listed here; everything else is inherited.
+#   infra/kong-local/up.sh                         # Kong 3.9 OSS x3 (dev/qa/stage)
+#   spec2proxy mock-entra                          # issuer on :8765
+#   spec2proxy mock-upstream samples/specs         # provider stand-in on :8780
+#   spec2proxy --mode live --config config/spec2proxy.kong-oss-local.yaml batch run samples/specs ...
+# or all of it at once: infra/kong-local/e2e.sh
+extends: spec2proxy.yaml
+
+kong:
+  # Kong OSS: no openid-connect. The bundled jwt plugin checks the RS256 signature (key by
+  # kid, synced from the issuer JWKS by `spec2proxy jwks-sync`), and the custom
+  # spec2proxy-claims plugin (kong-plugins/) checks issuer, audience and roles.
+  mode: oss
+  auth_plugin: jwt
+  required_plugins: [jwt, spec2proxy-claims, rate-limiting, correlation-id, request-size-limiting]
+
+environments:
+  - name: dev
+    kong_addr: "http://127.0.0.1:8001"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"     # spec2proxy mock-upstream (provider stand-in)
+    gateway_url: "https://localhost:8443"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: qa
+    kong_addr: "http://127.0.0.1:8101"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8543"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: stage
+    kong_addr: "http://127.0.0.1:8201"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8643"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: prod
+    kong_addr: "https://prod.kong-admin.example.com"   # PLACEHOLDER: not local
+    issuer: entra
+    upstream_url_template: "https://{api}.internal.example.com"
+    test_client_secret: "spec2proxy/prod/prupass-smoke-client"

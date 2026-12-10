@@ -59,6 +59,8 @@ def check_policies(deck: dict[str, Any], manifest: dict[str, Any], config: Confi
                 if not auth:
                     errors.append(f"route {rname}: not PruPass-protected ({auth_name} missing)")
                     continue
+                if auth_name == "jwt":
+                    errors += _check_oss_auth(rname, route_plugins, op)
                 if auth_name == "openid-connect":
                     got = set(" ".join(auth["config"].get("scopes_required", [])).split())
                     want = set(op["scopes"])
@@ -69,4 +71,28 @@ def check_policies(deck: dict[str, Any], manifest: dict[str, Any], config: Confi
 
     for key in set(expected_ops) - seen_ops:
         errors.append(f"spec operation {key[0]} {key[1]} has no Kong route")
+    return errors
+
+
+def _check_oss_auth(rname: str, route_plugins: dict[str, Any], op: dict[str, Any]) -> list[str]:
+    """Kong OSS: jwt (signature by kid, exp) plus spec2proxy-claims (iss, aud, roles)."""
+    from .deck_gen import CLAIMS_PLUGIN
+
+    errors = []
+    jwt_cfg = route_plugins["jwt"].get("config", {})
+    if jwt_cfg.get("key_claim_name") != "kid":
+        errors.append(f"route {rname}: jwt must look keys up by kid (synced from the issuer JWKS)")
+    if "exp" not in (jwt_cfg.get("claims_to_verify") or []):
+        errors.append(f"route {rname}: jwt must verify exp")
+    if jwt_cfg.get("uri_param_names") or jwt_cfg.get("cookie_names"):
+        errors.append(f"route {rname}: tokens must only be read from the Authorization header")
+    claims = route_plugins.get(CLAIMS_PLUGIN)
+    if not claims:
+        return errors + [f"route {rname}: {CLAIMS_PLUGIN} missing (no issuer/audience/role check)"]
+    ccfg = claims.get("config", {})
+    if not ccfg.get("allowed_issuers"):
+        errors.append(f"route {rname}: {CLAIMS_PLUGIN} has no allowed issuer")
+    got, want = set(ccfg.get("required_roles") or []), set(op["scopes"])
+    if got != want:
+        errors.append(f"route {rname}: scopes {sorted(got)} do not match spec {sorted(want)}")
     return errors

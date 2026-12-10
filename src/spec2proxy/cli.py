@@ -13,6 +13,8 @@
                                                   Phase 0: draft OAS from an Apigee proxy for COE review
   spec2proxy mock-entra [--issuer entra-mock] [--port 8765]   run the mock Entra issuer
   spec2proxy mock-entra --mint CLIENT_ID [--roles R ...]     print one signed mock token
+  spec2proxy jwks-sync --env ENV [--write-only]   Kong OSS: issuer signing keys -> jwt_secrets (decK)
+  spec2proxy mock-upstream SPEC|DIR ... [--port 8780]         spec-shaped upstream stand-in
 """
 from __future__ import annotations
 
@@ -171,11 +173,38 @@ def cmd_mock_entra(a) -> int:
     return 0
 
 
+def cmd_jwks_sync(a) -> int:
+    from .auth.jwks_sync import build_issuer_keys, write_issuer_keys
+    from .deploy.deployer import DeckDeployer
+
+    cfg = load_config(a.config)
+    for env in a.env:
+        if a.write_only:
+            res = build_issuer_keys(cfg, env)
+            print(f"{env}: {len(res.kids)} key(s) {', '.join(res.kids)} -> "
+                  f"{write_issuer_keys(res, Path(a.work_dir) / 'issuer-keys')}")
+            continue
+        out = DeckDeployer(cfg, a.work_dir).sync_issuer_keys(env)
+        print(f"{env}: synced {len(out['kids'])} key(s) {', '.join(out['kids'])} from {out['jwks_uri']}")
+    return 0
+
+
+def cmd_mock_upstream(a) -> int:
+    from .deploy.mock_upstream import load_routes, serve
+
+    routes = load_routes(a.specs)
+    apis = sorted({r.api_id for r in routes})
+    print(f"upstream stand-in on http://{a.host}:{a.port} for {', '.join(apis)} ({len(routes)} operations)")
+    serve(routes, a.host, a.port, verbose=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="spec2proxy")
     p.add_argument("--config", default=None)
     p.add_argument("--work-dir", default=os.environ.get("SPEC2PROXY_WORK_DIR", ".work"))
-    p.add_argument("--mode", default="dry-run", choices=["dry-run", "live", "aws"])
+    p.add_argument("--mode", default="dry-run", choices=["dry-run", "kong-live", "live", "aws"],
+                   help="kong-live: real Kong deploys + smoke tests, simulated provider track")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("check")
@@ -247,10 +276,21 @@ def main(argv: list[str] | None = None) -> int:
     me.add_argument("--roles", nargs="*", help="with --mint: app roles to put in the token")
     me.set_defaults(fn=cmd_mock_entra)
 
+    js = sub.add_parser("jwks-sync", help="Kong OSS: write the issuer's signing keys into Kong (jwt_secrets)")
+    js.add_argument("--env", action="append", required=True, help="environment (repeatable)")
+    js.add_argument("--write-only", action="store_true", help="write the decK file, don't sync it")
+    js.set_defaults(fn=cmd_jwks_sync)
+
+    mu = sub.add_parser("mock-upstream", help="spec-shaped upstream stand-in behind Kong")
+    mu.add_argument("specs", nargs="+")
+    mu.add_argument("--host", default="127.0.0.1")
+    mu.add_argument("--port", type=int, default=8780)
+    mu.set_defaults(fn=cmd_mock_upstream)
+
     a = p.parse_args(argv)
     try:
         return a.fn(a)
-    except (PermissionError, KeyError, ValueError) as e:
+    except (PermissionError, KeyError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

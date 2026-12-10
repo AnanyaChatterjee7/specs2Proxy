@@ -6,6 +6,11 @@ dry-run: everything external is simulated (no Kong, GitHub, AWS or Claude needed
 live:    decK against Kong/Konnect, GitHub Actions agent, command quality gates,
          gateway smoke via PruPass tokens, AWS Secrets Manager.
 aws:     like live, but state in DynamoDB (used by the Lambda handlers).
+kong-live: real gateway, simulated provider. DEV/QA/STAGE deploys run real `deck gateway sync`
+         against Kong (with the JWKS sync on Kong OSS) and the smoke tests call the real
+         gateway with real PruPass tokens (401 / 403 / spec-valid 2xx). The provider track
+         (CI agent, quality gates) and the prod traffic flag stay simulated. Used with
+         config/spec2proxy.kong-oss-local.yaml and infra/kong-local.
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
     work = Path(work_dir)
     repo = GatewayRepo(os.environ.get("SPEC2PROXY_GATEWAY_REPO") or cfg.gateway_repo.get("path", work / "gateway-repo"),
                        cfg.gateway_repo.get("branch", "main"),
-                       remote=None if mode == "dry-run" else cfg.gateway_repo.get("remote"))
+                       remote=None if mode in ("dry-run", "kong-live") else cfg.gateway_repo.get("remote"))
     claude = get_claude(cfg.claude)
 
     if mode == "dry-run":
@@ -38,6 +43,16 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
                         agent=DryRunAgent(work / "agent"), gates=DryRunGates(cfg.provider.get("quality_gates", [])),
                         deployer=DryRunDeployer(cfg), smoke=DryRunSmoke(), flags=InMemoryFlags(),
                         gateway_repo=repo, work_dir=work, release_soak_seconds=0)
+
+    if mode == "kong-live":
+        secrets = AwsSecrets(cfg.raw.get("aws", {}).get("region")) \
+            if os.environ.get("SPEC2PROXY_SECRETS") == "aws" else EnvSecrets()
+        tokens = TokenHelper(cfg, secrets)
+        gateway_url = os.environ.get("SPEC2PROXY_GATEWAY_URL", "https://api.{env}.example.com")
+        return Services(config=cfg, store=SQLiteStore(work / "state.db"), claude=claude,
+                        agent=DryRunAgent(work / "agent"), gates=DryRunGates(cfg.provider.get("quality_gates", [])),
+                        deployer=DeckDeployer(cfg, work), smoke=GatewaySmoke(cfg, tokens, gateway_url),
+                        flags=InMemoryFlags(), gateway_repo=repo, work_dir=work, release_soak_seconds=0)
 
     region = cfg.raw.get("aws", {}).get("region")
     secrets = AwsSecrets(region) if mode == "aws" or os.environ.get("SPEC2PROXY_SECRETS") == "aws" else EnvSecrets()
@@ -49,7 +64,7 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
         config=cfg, store=store, claude=claude,
         agent=GitHubActionsAgent(cfg.provider["repo"], cfg.provider.get("agent_workflow", "provider-agent.yml")),
         gates=CommandGates(cfg.provider.get("quality_gates", []), work / "provider-checkouts"),
-        deployer=DeckDeployer(cfg), smoke=GatewaySmoke(cfg, tokens, gateway_url),
+        deployer=DeckDeployer(cfg, work), smoke=GatewaySmoke(cfg, tokens, gateway_url),
         flags=InMemoryFlags(),  # PLACEHOLDER: replace with the real traffic-split provider
         gateway_repo=repo, work_dir=work)
 

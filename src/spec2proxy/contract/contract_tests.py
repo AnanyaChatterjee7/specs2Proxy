@@ -63,7 +63,10 @@ def _example_value(spec, schema):
 
 
 def live_contract(spec: dict[str, Any], base_url: str, token: str,
-                  http: Callable[[str, str, dict, bytes | None], tuple[int, bytes]] | None = None) -> list[str]:
+                  http: Callable[[str, str, dict, bytes | None], tuple[int, bytes]] | None = None,
+                  forbidden_token: str | None = None) -> list[str]:
+    """forbidden_token: a valid token from a client without the operation's scopes; when
+    given, protected operations must answer it with 403."""
     http = http or _http
     errors: list[str] = []
     bp = base_path(spec)
@@ -85,6 +88,12 @@ def live_contract(spec: dict[str, Any], base_url: str, token: str,
         if status != 401:
             errors.append(f"{op.key}: call without token returned {status}, expected 401 (PruPass not enforced)")
 
+        if forbidden_token and _op_scopes(spec, op):
+            status, _ = http("GET", url, {"Authorization": f"Bearer {forbidden_token}"}, None)
+            if status != 403:
+                errors.append(f"{op.key}: token without {sorted(_op_scopes(spec, op))} returned {status}, "
+                              f"expected 403 (scopes not enforced)")
+
         status, body = http("GET", url, {"Authorization": f"Bearer {token}"}, None)
         declared = {str(k): v for k, v in (op.op.get("responses") or {}).items()}
         if str(status) not in declared and "default" not in declared:
@@ -100,10 +109,26 @@ def live_contract(spec: dict[str, Any], base_url: str, token: str,
     return errors
 
 
-def _http(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, method=method, headers=headers, data=body)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.status, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()
+def _op_scopes(spec: dict[str, Any], op) -> set[str]:
+    reqs = op.op.get("security", spec.get("security")) or []
+    return {s for req in reqs for scopes in req.values() for s in scopes}
+
+
+def http_client(ca_file: str | None = None) -> Callable[[str, str, dict, bytes | None], tuple[int, bytes]]:
+    """HTTP caller for live checks; ca_file trusts a private CA (e.g. a local gateway's cert)."""
+    import ssl
+
+    ctx = ssl.create_default_context(cafile=ca_file) if ca_file else None
+
+    def call(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
+        req = urllib.request.Request(url, method=method, headers=headers, data=body)
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    return call
+
+
+_http = http_client()

@@ -74,9 +74,32 @@ class Config:
         raise KeyError(f"unknown environment {name!r}")
 
 
+def _merge(base: Any, over: Any) -> Any:
+    """Deep-merges mappings; lists and scalars in `over` replace those in `base`."""
+    if isinstance(base, dict) and isinstance(over, dict):
+        out = dict(base)
+        for k, v in over.items():
+            out[k] = _merge(base.get(k), v) if k in base else v
+        return out
+    return over
+
+
+def _read(p: Path, seen: tuple[Path, ...] = ()) -> dict[str, Any]:
+    """Reads a config file. `extends: other.yaml` (relative to this file) loads that file
+    first and merges this one over it, so a profile only lists what it changes."""
+    p = p.resolve()
+    if p in seen:
+        raise ValueError(f"config extends loop at {p}")
+    raw = yaml.safe_load(p.read_text()) or {}
+    parent = raw.pop("extends", None)
+    if parent:
+        return _merge(_read(p.parent / parent, seen + (p,)), raw)
+    return raw
+
+
 def load_config(path: str | os.PathLike | None = None) -> Config:
     p = Path(path or os.environ.get("SPEC2PROXY_CONFIG") or DEFAULT_CONFIG)
-    raw = yaml.safe_load(p.read_text()) or {}
+    raw = _read(p)
     envs = [
         Environment(
             name=e["name"],
