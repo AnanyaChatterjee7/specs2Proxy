@@ -1,0 +1,4 @@
+<Javascript async="false" continueOnError="false" enabled="true" timeLimit="200" name="JS-MaskCardNumber">
+    <DisplayName>JS-MaskCardNumber</DisplayName>
+    <ResourceURL>jsc://mask-card-number.js</ResourceURL>
+</Javascript>

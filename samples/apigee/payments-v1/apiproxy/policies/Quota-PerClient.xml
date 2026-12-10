@@ -1,0 +1,9 @@
+<Quota async="false" continueOnError="false" enabled="true" name="Quota-PerClient" type="calendar">
+    <DisplayName>Quota-PerClient</DisplayName>
+    <Allow count="1000"/>
+    <Interval>1</Interval>
+    <TimeUnit>minute</TimeUnit>
+    <Identifier ref="client_id"/>
+    <Distributed>true</Distributed>
+    <Synchronous>false</Synchronous>
+</Quota>

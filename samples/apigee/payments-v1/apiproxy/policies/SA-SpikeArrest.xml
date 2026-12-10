@@ -1,0 +1,5 @@
+<SpikeArrest async="false" continueOnError="false" enabled="true" name="SA-SpikeArrest">
+    <DisplayName>SA-SpikeArrest</DisplayName>
+    <Identifier ref="client_id"/>
+    <Rate>30ps</Rate>
+</SpikeArrest>

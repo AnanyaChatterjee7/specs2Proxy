@@ -1,0 +1,139 @@
+# Spec2Proxy configuration.
+# Every value marked PLACEHOLDER is a guess made before the real details were known.
+# Replace them before the pilot. Environment-specific values are applied at deploy
+# time, so the generated Kong config stays the same for every environment.
+
+batch:
+  max_apis_per_batch: 50      # slide 4: 50 APIs per batch (configurable)
+  parallelism: 10             # slide 4: 10 in parallel
+  max_fix_retries: 2          # slide 9: failed changes retry at most twice
+
+kong:
+  # PLACEHOLDER: Kong Konnect (or Kong Enterprise). The openid-connect plugin used for
+  # PruPass JWT validation is an Enterprise/Konnect plugin. On Kong OSS, switch
+  # `auth_plugin` to "jwt" and manage consumers/keys instead.
+  mode: konnect
+  auth_plugin: openid-connect
+  deck_format_version: "3.0"
+  required_plugins: [openid-connect, rate-limiting, correlation-id, request-size-limiting]
+  forbidden_plugins: [key-auth, basic-auth]   # PruPass only
+  default_rate_limit_per_minute: 600
+  max_request_body_mb: 10
+  tag_prefix: "spec2proxy-api"
+
+gateway_repo:
+  # PLACEHOLDER: local path or clone of the gateway config repo (single source of truth)
+  path: "./.work/gateway-repo"
+  branch: main
+  remote: "https://github.com/your-org/kong-gateway-config.git"   # PLACEHOLDER, used in live/aws mode
+
+provider:
+  # PLACEHOLDER: Java 21 + Spring Boot 3, generated with openapi-generator (spring, interfaceOnly)
+  language: java
+  base_package: "com.example.api"
+  repo: "your-org/provider-v2"           # PLACEHOLDER
+  agent_workflow: "provider-agent.yml"   # GitHub Actions workflow that runs Claude headless
+  quality_gates:
+    - name: build-and-unit-tests
+      command: "mvn -B -q verify"
+    - name: sonar
+      command: "mvn -B -q sonar:sonar -Dsonar.qualitygate.wait=true"
+    - name: dependency-scan
+      command: "trivy fs --exit-code 1 --severity HIGH,CRITICAL ."
+    - name: sast
+      command: "semgrep ci --error"
+
+prupass:
+  # PLACEHOLDER issuers. ForgeRock and Entra both supported; pick per environment.
+  security_scheme_names: [prupass, PruPass, prupassOAuth]
+  allow_public_with_extension: "x-prupass-public-approved"
+  issuers:
+    forgerock:
+      type: forgerock
+      token_url: "https://forgerock.{env}.example.com/am/oauth2/realms/root/realms/prupass/access_token"
+      discovery: "https://forgerock.{env}.example.com/am/oauth2/realms/root/realms/prupass/.well-known/openid-configuration"
+      audience: "prupass-apis"      # PLACEHOLDER: expected aud claim
+      scopes_claim: scope
+    entra:
+      # Microsoft Entra ID (Azure AD) OAuth2 access tokens, client-credentials flow.
+      # PLACEHOLDERS: tenant and the app registration that represents the APIs.
+      type: entra
+      tenant_id: "00000000-0000-0000-0000-000000000000"
+      api_app_id_uri: "api://prupass-apis"                       # Application ID URI of the API app
+      api_client_id: "11111111-1111-1111-1111-111111111111"      # its Application (client) ID = aud of v2 tokens
+      token_version: 2        # 2 needs requestedAccessTokenVersion=2 in the API app manifest; else use 1
+      scopes_claim: roles     # app-only tokens carry app roles in `roles`; use `scp` for delegated user tokens
+    entra-mock:
+      # Mock Entra issuer for the pilot (spec2proxy mock-entra). Same settings as `entra`;
+      # only `authority` differs. Tokens carry the real Entra iss/aud, Kong does real RS256,
+      # issuer, audience and role checks. To move an environment to real Entra, change its
+      # `issuer: entra-mock` to `issuer: entra` (and fill in the real tenant values above).
+      # `authority` must be reachable from Kong and the token helper: from Kong in Docker on
+      # the same machine use http://host.docker.internal:8765.
+      type: entra
+      authority: "http://localhost:8765"
+      tenant_id: "00000000-0000-0000-0000-000000000000"
+      api_app_id_uri: "api://prupass-apis"
+      api_client_id: "11111111-1111-1111-1111-111111111111"
+      token_version: 2
+      scopes_claim: roles
+      clients_file: "config/mock_entra_clients.yaml"   # test clients and their app roles
+  mock_issuer_forbidden_envs: [prod]   # a mock issuer is refused in these environments
+
+environments:
+  # Deploy order. Each env gets its own Kong control plane + upstream + issuer.
+  - name: dev
+    kong_addr: "https://dev.kong-admin.example.com"     # PLACEHOLDER
+    konnect_control_plane: "spec2proxy-dev"
+    issuer: forgerock
+    upstream_url_template: "https://{api}.dev.internal.example.com"
+    test_client_secret: "spec2proxy/dev/prupass-test-client"   # AWS Secrets Manager id
+  - name: qa
+    kong_addr: "https://qa.kong-admin.example.com"
+    konnect_control_plane: "spec2proxy-qa"
+    issuer: forgerock
+    upstream_url_template: "https://{api}.qa.internal.example.com"
+    test_client_secret: "spec2proxy/qa/prupass-test-client"
+  - name: stage
+    kong_addr: "https://stage.kong-admin.example.com"
+    konnect_control_plane: "spec2proxy-stage"
+    issuer: entra-mock      # pilot: mock Entra issuer. Switch to `entra` once the real tenant is set up.
+    upstream_url_template: "https://{api}.stage.internal.example.com"
+    test_client_secret: "spec2proxy/stage/prupass-test-client"
+    # issuer_settings: {tenant_id: "..."}   # optional per-environment override (e.g. a non-prod tenant)
+  - name: prod
+    kong_addr: "https://prod.kong-admin.example.com"
+    konnect_control_plane: "spec2proxy-prod"
+    issuer: entra
+    upstream_url_template: "https://{api}.internal.example.com"
+    test_client_secret: "spec2proxy/prod/prupass-smoke-client"
+
+apigee:
+  # Phase 0: Apigee -> OAS draft specs for COE review (spec2proxy apigee import).
+  source: local                  # local (folder of exported bundles; stand-in) | api (management API)
+  local_folder: "samples/apigee"
+  flavor: x                      # PLACEHOLDER: x | hybrid | edge
+  org: "your-apigee-org"         # PLACEHOLDER
+  # management_url: "https://apigee.googleapis.com/v1"   # default per flavor
+  api_hub: {project: "", location: ""}   # PLACEHOLDER: set to look up existing specs in API hub
+  public_base_url: "https://api.example.com"            # PLACEHOLDER: host consumers call (servers[].url)
+  prupass_token_url: "https://prupass.example.com/oauth2/token"   # PLACEHOLDER: tokenUrl in drafts
+
+approval:
+  timeout_hours: 24             # after this the backup approver is asked
+  default_backup_approver: "api-platform-oncall@example.com"   # PLACEHOLDER
+
+release:
+  steps_percent: [5, 25, 50, 100]
+  soak_seconds: 300
+  flag_provider: "edge-weight"   # PLACEHOLDER: weighted DNS/edge split between Apigee and Kong
+
+claude:
+  model: claude-opus-5-5
+  effort: high
+  max_tokens: 16000
+
+aws:
+  region: eu-west-1             # PLACEHOLDER
+  state_table: spec2proxy-state
+  audit_table: spec2proxy-audit

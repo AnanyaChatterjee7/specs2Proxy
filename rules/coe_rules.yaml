@@ -1,0 +1,33 @@
+# COE spec rules. Owned by the API COE; signed off once in Phase 0.
+# severity: error blocks the pipeline, warning is reported only.
+rules:
+  - id: COE-001
+    description: info.version must be semantic (MAJOR.MINOR.PATCH)
+    severity: error
+  - id: COE-002
+    description: info must declare x-api-owner (the prod approver) and x-api-id
+    severity: error
+  - id: COE-003
+    description: Every operation must have a camelCase operationId
+    severity: error
+  - id: COE-004
+    description: Paths must be lowercase kebab-case with no trailing slash
+    severity: error
+  - id: COE-005
+    description: Base path in servers (or every path) must carry the major version, e.g. /v1
+    severity: error
+  - id: COE-006
+    description: Every operation must have a summary and at least one tag
+    severity: warning
+  - id: COE-007
+    description: Every operation must define a 2xx response
+    severity: error
+  - id: COE-008
+    description: Every operation must define 400/401/403/500 error responses
+    severity: warning
+  - id: COE-009
+    description: Request and response bodies must use $ref schemas from components
+    severity: warning
+  - id: COE-010
+    description: operationId must be unique across the spec
+    severity: error

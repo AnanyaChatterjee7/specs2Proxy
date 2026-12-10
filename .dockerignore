@@ -1,0 +1,7 @@
+.venv/
+.work/
+.git/
+**/__pycache__/
+.pytest_cache/
+infra/kong-local/tls/
+drafts/

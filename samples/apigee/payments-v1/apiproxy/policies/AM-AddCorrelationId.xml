@@ -1,0 +1,10 @@
+<AssignMessage async="false" continueOnError="false" enabled="true" name="AM-AddCorrelationId">
+    <DisplayName>AM-AddCorrelationId</DisplayName>
+    <Add>
+        <Headers>
+            <Header name="X-Correlation-Id">{messageid}</Header>
+        </Headers>
+    </Add>
+    <IgnoreUnresolvedVariables>true</IgnoreUnresolvedVariables>
+    <AssignTo createNew="false" transport="http" type="response"/>
+</AssignMessage>

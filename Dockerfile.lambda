@@ -1,0 +1,12 @@
+# Image for the control Lambdas (create batch, approval gate, decide, finalize).
+# One image, one handler per function (set by ImageConfig.Command in infra/template.yaml).
+FROM public.ecr.aws/lambda/python:3.12
+COPY pyproject.toml ${LAMBDA_TASK_ROOT}/
+COPY src ${LAMBDA_TASK_ROOT}/src
+COPY config ${LAMBDA_TASK_ROOT}/config
+COPY rules ${LAMBDA_TASK_ROOT}/rules
+COPY prompts ${LAMBDA_TASK_ROOT}/prompts
+RUN pip install --no-cache-dir "${LAMBDA_TASK_ROOT}[claude]" && rm -rf ${LAMBDA_TASK_ROOT}/src/*.egg-info
+ENV SPEC2PROXY_HOME=${LAMBDA_TASK_ROOT} SPEC2PROXY_CONFIG=${LAMBDA_TASK_ROOT}/config/spec2proxy.yaml \
+    SPEC2PROXY_WORK_DIR=/tmp/spec2proxy
+CMD ["spec2proxy.handlers.lambda_handlers.finalize"]

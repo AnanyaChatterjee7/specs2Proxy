@@ -1,0 +1,109 @@
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _check(sm, path):
+    names = set(sm["States"])
+    assert sm["StartAt"] in names, path
+    for n, s in sm["States"].items():
+        targets = [s.get("Next"), s.get("Default")] + [c["Next"] for c in s.get("Catch", [])] \
+            + [c["Next"] for c in s.get("Choices", [])]
+        for t in filter(None, targets):
+            assert t in names, (path, n, t)
+        assert s.get("End") or s.get("Next") or s["Type"] in ("Choice", "Fail", "Succeed"), (path, n)
+        for b in s.get("Branches", []):
+            _check(b, f"{path}/{n}")
+        if "ItemProcessor" in s:
+            _check(s["ItemProcessor"], f"{path}/{n}")
+
+
+def test_state_machines_are_well_formed():
+    for name in ("api", "batch"):
+        _check(json.loads((ROOT / "infra/stepfunctions" / f"{name}.asl.json").read_text()), name)
+
+
+def test_batch_map_runs_ten_and_tolerates_failures():
+    sm = json.loads((ROOT / "infra/stepfunctions/batch.asl.json").read_text())
+    run = sm["States"]["RunApis"]
+    assert run["MaxConcurrency"] == 10 and run["ToleratedFailurePercentage"] == 100
+    assert sm["States"]["WaitForApproval"]["Catch"][0]["Next"] == "WaitForBackupApproval"
+
+
+# ---------------------------------------------------------------- AWS deploy shape
+
+import yaml  # noqa: E402
+
+
+class _CfnLoader(yaml.SafeLoader):
+    pass
+
+
+def _any_tag(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        return {suffix: loader.construct_scalar(node)}
+    if isinstance(node, yaml.SequenceNode):
+        return {suffix: loader.construct_sequence(node, deep=True)}
+    return {suffix: loader.construct_mapping(node, deep=True)}
+
+
+_CfnLoader.add_multi_constructor("!", _any_tag)
+
+
+def _template(rel):
+    return yaml.load((ROOT / rel).read_text(), Loader=_CfnLoader)
+
+
+def test_sam_template_has_no_nat_and_a_budget():
+    t = _template("infra/template.yaml")
+    types = {r["Type"] for r in t["Resources"].values()}
+    assert "AWS::EC2::NatGateway" not in types and "AWS::EC2::VPCEndpoint" not in types
+    assert "AWS::Budgets::Budget" in types
+    assert t["Parameters"]["BudgetLimit"]["Default"] == 12 and "BudgetEmail" in t["Parameters"]
+    for name in ("ApiStateMachine", "BatchStateMachine"):
+        subs = t["Resources"][name]["Properties"]["DefinitionSubstitutions"]
+        assert subs["AssignPublicIp"] == "ENABLED" and "PipelineMode" in subs
+    for name, r in t["Resources"].items():
+        if r["Type"] == "AWS::Serverless::Function":
+            assert r["Properties"]["PackageType"] == "Image", name
+        if r["Type"] == "AWS::IAM::Role":
+            assert "PermissionsBoundary" in r["Properties"], name
+
+
+def test_state_machines_take_mode_and_public_ip_from_the_template():
+    api = (ROOT / "infra/stepfunctions/api.asl.json").read_text()
+    assert "${PipelineMode}" in api and "${AssignPublicIp}" in api and "'aws'" not in api
+
+
+def test_bootstrap_role_trusts_only_this_repo():
+    t = _template("infra/bootstrap/github-oidc-role.yaml")
+    cond = t["Resources"]["DeployRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]
+    assert cond["StringEquals"]["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"
+    assert cond["StringLike"]["token.actions.githubusercontent.com:sub"] == {"Sub": "repo:${GitHubRepo}:${AllowedRefs}"}
+    assert t["Parameters"]["GitHubRepo"]["Default"] == "AnanyaChatterjee7/specs2Proxy"
+    stmts = t["Resources"]["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    create = next(s for s in stmts if s["Sid"] == "CreateBoundedRoles")
+    assert "iam:PermissionsBoundary" in create["Condition"]["StringEquals"]
+    assert not any(s["Effect"] == "Allow" and s["Action"] in ("*", ["*"]) for s in stmts)
+
+
+def test_aws_pilot_mode_uses_stand_ins(monkeypatch, tmp_path):
+
+    from spec2proxy import factory
+    from spec2proxy.config import load_config
+
+    created = {}
+
+    class FakeDynamo:
+        def __init__(self, state, audit, region):
+            created.update(state=state, audit=audit, region=region)
+
+    monkeypatch.setattr(factory, "DynamoStore", FakeDynamo)
+    monkeypatch.setenv("AWS_REGION", "ap-south-1")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "REPLACE_ME")
+    svc = factory.build_services("aws-pilot", load_config(ROOT / "config" / "spec2proxy.yaml"), tmp_path)
+    assert created == {"state": "spec2proxy-state", "audit": "spec2proxy-audit", "region": "ap-south-1"}
+    assert type(svc.deployer).__name__ == "DryRunDeployer" and type(svc.agent).__name__ == "DryRunAgent"
+    assert type(svc.claude).__name__ == "OfflineClaude"
+    assert svc.gateway_repo.remote is None

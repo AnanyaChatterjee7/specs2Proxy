@@ -1,0 +1,119 @@
+# Real Kong OSS gateways for Spec2Proxy's DEV, QA and STAGE deploys, on one machine.
+#
+# Each environment is its own Kong 3.9 (OSS, no license needed) with its own database, so
+# deploys and smoke tests per environment are independent, like separate gateways.
+# Kong runs with a Postgres database rather than DB-less: decK's `gateway sync --select-tag`
+# (one API at a time, others untouched) needs the Admin API to accept writes, which DB-less
+# Kong refuses (HTTP 405). Konnect control planes behave like this DB-backed mode.
+#
+# Host networking keeps the mock Entra issuer (8765) and the upstream stand-in (8780),
+# both run on the host, reachable as localhost. Everything binds to 127.0.0.1.
+#
+#   env    proxy http  proxy https  admin
+#   dev    8000        8443         8001
+#   qa     8100        8543         8101
+#   stage  8200        8643         8201
+#
+# Start: infra/kong-local/up.sh   Stop: infra/kong-local/down.sh
+
+x-kong: &kong
+  image: ${KONG_IMAGE:-kong:3.9}
+  network_mode: host
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+  volumes:
+    - ../../kong-plugins:/opt/spec2proxy-plugins:ro
+    - ./tls:/opt/spec2proxy-tls:ro
+  healthcheck:
+    test: ["CMD", "kong", "health"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+
+x-kong-env: &kong-env
+  KONG_DATABASE: postgres
+  KONG_PG_HOST: 127.0.0.1
+  KONG_PG_PORT: "55432"
+  KONG_PG_USER: kong
+  KONG_PG_PASSWORD: kong-local-only
+  KONG_PLUGINS: bundled,spec2proxy-claims
+  KONG_LUA_PACKAGE_PATH: /opt/spec2proxy-plugins/?.lua;;
+  KONG_SSL_CERT: /opt/spec2proxy-tls/localhost.crt
+  KONG_SSL_CERT_KEY: /opt/spec2proxy-tls/localhost.key
+  KONG_PROXY_ACCESS_LOG: /dev/stdout
+  KONG_PROXY_ERROR_LOG: /dev/stderr
+  KONG_ADMIN_ERROR_LOG: /dev/stderr
+  KONG_ADMIN_GUI_LISTEN: "off"
+  KONG_NGINX_WORKER_PROCESSES: "2"   # 3 gateways share one Postgres; keeps connections in check
+  KONG_WORKER_STATE_UPDATE_FREQUENCY: "1"   # apply decK syncs to the router within ~1s (default 5)
+
+x-migrate: &migrate
+  image: ${KONG_IMAGE:-kong:3.9}
+  network_mode: host
+  command: sh -c "kong migrations bootstrap || kong migrations up"
+  restart: "no"
+  volumes:
+    - ../../kong-plugins:/opt/spec2proxy-plugins:ro
+    - ./tls:/opt/spec2proxy-tls:ro
+  depends_on:
+    postgres: {condition: service_healthy}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    network_mode: host
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kong-local-only
+      POSTGRES_DB: kong_dev
+      PGPORT: "55432"
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=400"]
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - kong-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kong", "-p", "55432", "-h", "127.0.0.1"]
+      interval: 3s
+      retries: 30
+
+  migrate-dev:
+    <<: *migrate
+    environment: {<<: *kong-env, KONG_PG_DATABASE: kong_dev}
+  migrate-qa:
+    <<: *migrate
+    environment: {<<: *kong-env, KONG_PG_DATABASE: kong_qa}
+  migrate-stage:
+    <<: *migrate
+    environment: {<<: *kong-env, KONG_PG_DATABASE: kong_stage}
+
+  kong-dev:
+    <<: *kong
+    depends_on: {migrate-dev: {condition: service_completed_successfully}}
+    environment:
+      <<: *kong-env
+      KONG_PG_DATABASE: kong_dev
+      KONG_PROXY_LISTEN: 127.0.0.1:8000, 127.0.0.1:8443 ssl
+      KONG_ADMIN_LISTEN: 127.0.0.1:8001
+      KONG_STATUS_LISTEN: "off"
+  kong-qa:
+    <<: *kong
+    depends_on: {migrate-qa: {condition: service_completed_successfully}}
+    environment:
+      <<: *kong-env
+      KONG_PG_DATABASE: kong_qa
+      KONG_PROXY_LISTEN: 127.0.0.1:8100, 127.0.0.1:8543 ssl
+      KONG_ADMIN_LISTEN: 127.0.0.1:8101
+      KONG_STATUS_LISTEN: "off"
+  kong-stage:
+    <<: *kong
+    depends_on: {migrate-stage: {condition: service_completed_successfully}}
+    environment:
+      <<: *kong-env
+      KONG_PG_DATABASE: kong_stage
+      KONG_PROXY_LISTEN: 127.0.0.1:8200, 127.0.0.1:8643 ssl
+      KONG_ADMIN_LISTEN: 127.0.0.1:8201
+      KONG_STATUS_LISTEN: "off"
+
+volumes:
+  kong-pg:

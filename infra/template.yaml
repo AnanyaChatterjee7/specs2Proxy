@@ -1,0 +1,371 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Spec2Proxy - Step Functions orchestration, state DB, approval Lambdas and the Fargate task
+  that runs pipeline steps. Deployed by .github/workflows/deploy-aws.yml (see docs/AWS_SETUP.md).
+  Low-cost dev shape: its own VPC with public subnets only (no NAT gateway, no VPC endpoints),
+  pay-per-request DynamoDB, and an AWS Budget alert.
+
+Parameters:
+  ContainerImage:
+    Type: String
+    Description: Step-runner image in ECR (Dockerfile), pushed by the deploy workflow
+  LambdaImage:
+    Type: String
+    Description: Control-Lambda image in ECR (Dockerfile.lambda), pushed by the deploy workflow
+  PipelineMode:
+    Type: String
+    Default: aws-pilot
+    AllowedValues: [aws-pilot, aws]
+    Description: >
+      aws-pilot = real AWS orchestration and state, stand-ins for Kong, GitHub and the quality
+      gates (no external access needed). aws = real integrations (needs the secrets filled in).
+  ApprovalEmail:
+    Type: String
+    Description: One or two addresses, comma-separated, subscribed to prod-approval notifications (each confirms the SNS email)
+  BudgetEmail:
+    Type: String
+    Description: One or two addresses, comma-separated, that get the AWS Budget alerts
+  BudgetLimit:
+    Type: Number
+    Default: 12
+    Description: Monthly budget for the account. 12 USD is about 1,000 INR.
+  BudgetCurrency:
+    Type: String
+    Default: USD
+    AllowedValues: [USD, INR]
+    Description: USD for AWS Inc. accounts; INR only if the account is billed by AWS India (AISPL)
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    Description: Permissions boundary for every role this stack creates (output of infra/bootstrap/github-oidc-role.yaml)
+  VpcCidr:
+    Type: String
+    Default: 10.42.0.0/16
+
+Conditions:
+  HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
+  # A trailing comma makes the second item "" when only one address is given.
+  HasSecondApprovalEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${ApprovalEmail},"]], ""]]
+  HasSecondBudgetEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${BudgetEmail},"]], ""]]
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 512
+    Architectures: [x86_64]
+    PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
+    Environment:
+      Variables:
+        SPEC2PROXY_MODE: !Ref PipelineMode
+        SPEC2PROXY_GATEWAY_REPO: /tmp/spec2proxy/gateway-repo
+        SPEC2PROXY_APPROVAL_TOPIC_ARN: !Ref ApprovalTopic
+
+Resources:
+  # ---------------------------------------------------------------- network (no NAT)
+  # Fargate tasks get a public IP in public subnets and reach ECR, DynamoDB, S3, Secrets
+  # Manager, GitHub and Anthropic over the internet gateway. Inbound is closed.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub "${AWS::StackName}"}]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway}
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Vpc}
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: {RouteTableId: !Ref PublicRouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway}
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetA, RouteTableId: !Ref PublicRouteTable}
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref PublicSubnetB, RouteTableId: !Ref PublicRouteTable}
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Spec2Proxy step tasks - outbound only, no inbound
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/0}
+
+  # ---------------------------------------------------------------- data
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: spec2proxy-state
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: batch_id, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: batch_id, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: spec2proxy-audit
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: batch_id, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: batch_id, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  ApprovalTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-approvals"
+      Subscription:
+        - {Protocol: email, Endpoint: !Select [0, !Split [",", !Ref ApprovalEmail]]}
+  ApprovalSubscription2:
+    Type: AWS::SNS::Subscription
+    Condition: HasSecondApprovalEmail
+    Properties:
+      TopicArn: !Ref ApprovalTopic
+      Protocol: email
+      Endpoint: !Select [1, !Split [",", !Ref ApprovalEmail]]
+
+  SpecBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 30}}
+
+  # Secrets the step runner reads. Created with placeholder values; fill them in the console
+  # before switching PipelineMode to aws. In aws-pilot they are not used.
+  GitHubTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties: {Name: spec2proxy/github-token, SecretString: REPLACE_ME}
+  KonnectTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties: {Name: spec2proxy/konnect-token, SecretString: REPLACE_ME}
+  AnthropicKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties: {Name: spec2proxy/anthropic-api-key, SecretString: REPLACE_ME}
+
+  # ---------------------------------------------------------------- Lambdas
+  CreateBatchFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Ref LambdaImage
+      ImageConfig: {Command: [spec2proxy.handlers.lambda_handlers.create_batch]}
+      Policies: [{DynamoDBCrudPolicy: {TableName: !Ref StateTable}}, {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}, {S3ReadPolicy: {BucketName: !Ref SpecBucket}}]
+  ApisToRunFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Ref LambdaImage
+      ImageConfig: {Command: [spec2proxy.handlers.lambda_handlers.apis_to_run]}
+      Policies: [{DynamoDBReadPolicy: {TableName: !Ref StateTable}}]
+  RequestApprovalFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Ref LambdaImage
+      ImageConfig: {Command: [spec2proxy.handlers.lambda_handlers.request_approval]}
+      Timeout: 300
+      Policies:
+        - {DynamoDBCrudPolicy: {TableName: !Ref StateTable}}
+        - {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}
+        - {SNSPublishMessagePolicy: {TopicName: !GetAtt ApprovalTopic.TopicName}}
+        - {S3ReadPolicy: {BucketName: !Ref SpecBucket}}
+        - Statement: [{Effect: Allow, Action: states:SendTaskSuccess, Resource: "*"}]
+  DecideFn:
+    # Expose behind an authenticated API (e.g. API Gateway + your SSO); take the approver
+    # identity from the authorizer, never from the request body.
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Ref LambdaImage
+      ImageConfig: {Command: [spec2proxy.handlers.lambda_handlers.decide]}
+      Policies:
+        - {DynamoDBCrudPolicy: {TableName: !Ref StateTable}}
+        - {DynamoDBCrudPolicy: {TableName: !Ref AuditTable}}
+        - Statement: [{Effect: Allow, Action: states:SendTaskSuccess, Resource: "*"}]
+  FinalizeFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageUri: !Ref LambdaImage
+      ImageConfig: {Command: [spec2proxy.handlers.lambda_handlers.finalize]}
+      Policies: [{DynamoDBReadPolicy: {TableName: !Ref StateTable}}]
+
+  # ---------------------------------------------------------------- ECS step runner
+  Cluster:
+    Type: AWS::ECS::Cluster
+  StepLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {RetentionInDays: 30}
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: spec2proxy-task
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query], Resource: [!GetAtt StateTable.Arn, !GetAtt AuditTable.Arn]}
+              - {Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:spec2proxy/*"}
+              - {Effect: Allow, Action: s3:GetObject, Resource: !Sub "${SpecBucket.Arn}/*"}
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+      Policies:
+        - PolicyName: read-step-secrets
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: [!Ref GitHubTokenSecret, !Ref KonnectTokenSecret, !Ref AnthropicKeySecret]}
+  StepTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "1024"
+      Memory: "2048"
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: spec2proxy
+          Image: !Ref ContainerImage
+          Essential: true
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: SPEC2PROXY_GATEWAY_REPO, Value: /tmp/spec2proxy/gateway-repo}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: step}
+          Secrets:
+            - {Name: GITHUB_TOKEN, ValueFrom: !Ref GitHubTokenSecret}
+            - {Name: DECK_KONNECT_TOKEN, ValueFrom: !Ref KonnectTokenSecret}
+            - {Name: ANTHROPIC_API_KEY, ValueFrom: !Ref AnthropicKeySecret}
+
+  # ---------------------------------------------------------------- state machines
+  StatesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
+      AssumeRolePolicyDocument:
+        Statement: [{Effect: Allow, Principal: {Service: states.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: spec2proxy-states
+          PolicyDocument:
+            Statement:
+              - {Effect: Allow, Action: [ecs:RunTask, ecs:StopTask, ecs:DescribeTasks], Resource: "*"}
+              - {Effect: Allow, Action: iam:PassRole, Resource: [!GetAtt TaskRole.Arn, !GetAtt ExecutionRole.Arn]}
+              - {Effect: Allow, Action: lambda:InvokeFunction, Resource: [!GetAtt ApisToRunFn.Arn, !GetAtt RequestApprovalFn.Arn, !GetAtt FinalizeFn.Arn]}
+              - {Effect: Allow, Action: [states:StartExecution, states:DescribeExecution, states:StopExecution], Resource: "*"}
+              - {Effect: Allow, Action: [events:PutTargets, events:PutRule, events:DescribeRule], Resource: "*"}
+
+  ApiStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-api"
+      DefinitionUri: stepfunctions/api.asl.json
+      Role: !GetAtt StatesRole.Arn
+      DefinitionSubstitutions:
+        ClusterArn: !GetAtt Cluster.Arn
+        TaskDefinitionArn: !Ref StepTask
+        SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+        SecurityGroupIds: !Ref TaskSecurityGroup
+        AssignPublicIp: ENABLED
+        PipelineMode: !Ref PipelineMode
+
+  BatchStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-batch"
+      DefinitionUri: stepfunctions/batch.asl.json
+      Role: !GetAtt StatesRole.Arn
+      DefinitionSubstitutions:
+        ClusterArn: !GetAtt Cluster.Arn
+        TaskDefinitionArn: !Ref StepTask
+        SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+        SecurityGroupIds: !Ref TaskSecurityGroup
+        AssignPublicIp: ENABLED
+        PipelineMode: !Ref PipelineMode
+        ApiStateMachineArn: !Ref ApiStateMachine
+        ApisToRunFn: !GetAtt ApisToRunFn.Arn
+        RequestApprovalFn: !GetAtt RequestApprovalFn.Arn
+        FinalizeFn: !GetAtt FinalizeFn.Arn
+
+  # ---------------------------------------------------------------- cost guard
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref BudgetLimit, Unit: !Ref BudgetCurrency}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers: !If
+            - HasSecondBudgetEmail
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]},
+               {SubscriptionType: EMAIL, Address: !Select [1, !Split [",", !Ref BudgetEmail]]}]
+            - [{SubscriptionType: EMAIL, Address: !Select [0, !Split [",", !Ref BudgetEmail]]}]
+
+Outputs:
+  BatchStateMachineArn: {Value: !Ref BatchStateMachine}
+  ApiStateMachineArn: {Value: !Ref ApiStateMachine}
+  SpecBucketName: {Value: !Ref SpecBucket}
+  CreateBatchFunction: {Value: !Ref CreateBatchFn}
+  FinalizeFunction: {Value: !Ref FinalizeFn}
+  DecideFunction: {Value: !Ref DecideFn}
+  StepLogGroup: {Value: !Ref StepLogs}
+  PipelineMode: {Value: !Ref PipelineMode}

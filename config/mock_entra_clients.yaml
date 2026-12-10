@@ -1,0 +1,16 @@
+# Test clients for the mock Entra issuer (spec2proxy mock-entra).
+# Each entry stands in for an Entra app registration that has been granted app roles on
+# the API app. The roles come back in the token's `roles` claim, one per spec scope.
+# These are local test values only: never put a real Entra client secret here.
+# The token helper reads the same client from its test-client secret, e.g. locally:
+#   SPEC2PROXY_STAGE_PRUPASS_TEST_CLIENT='{"client_id": "spec2proxy-test-client", "client_secret": "mock-secret-change-me"}'
+clients:
+  spec2proxy-test-client:
+    client_secret: "mock-secret-change-me"
+    roles: [accounts.read, accounts.write, customers.read, customers.write, orders.read, orders.write]
+  spec2proxy-readonly-client:      # for negative tests: has read roles only
+    client_secret: "mock-readonly-secret"
+    roles: [accounts.read, customers.read, orders.read]
+  spec2proxy-norole-client:        # for 403 smoke checks: a valid client with none of the API roles
+    client_secret: "mock-norole-secret"
+    roles: [reports.read]

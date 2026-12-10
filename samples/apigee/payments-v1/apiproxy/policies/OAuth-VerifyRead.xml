@@ -1,0 +1,5 @@
+<OAuthV2 async="false" continueOnError="false" enabled="true" name="OAuth-VerifyRead">
+    <DisplayName>OAuth-VerifyRead</DisplayName>
+    <Operation>VerifyAccessToken</Operation>
+    <Scope>payments.read</Scope>
+</OAuthV2>

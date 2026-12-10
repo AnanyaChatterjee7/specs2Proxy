@@ -1,0 +1,18 @@
+<APIProxy revision="7" name="payments-v1">
+    <DisplayName>Payments API</DisplayName>
+    <Description>Card and bank payments for retail customers.</Description>
+    <BasePaths>/payments/v1</BasePaths>
+    <Policies>
+        <Policy>SA-SpikeArrest</Policy>
+        <Policy>Quota-PerClient</Policy>
+        <Policy>OAuth-VerifyRead</Policy>
+        <Policy>OAuth-VerifyWrite</Policy>
+        <Policy>JWT-VerifyRefund</Policy>
+        <Policy>AM-AddCorrelationId</Policy>
+        <Policy>JS-MaskCardNumber</Policy>
+        <Policy>AM-SetBackendAuth</Policy>
+        <Policy>RC-PaymentsList</Policy>
+    </Policies>
+    <ProxyEndpoints><ProxyEndpoint>default</ProxyEndpoint></ProxyEndpoints>
+    <TargetEndpoints><TargetEndpoint>payments-backend</TargetEndpoint></TargetEndpoints>
+</APIProxy>

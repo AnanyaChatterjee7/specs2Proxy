@@ -1,0 +1,151 @@
+openapi: 3.0.3
+info:
+  title: Customers API
+  version: 1.1.0
+  x-api-id: customers
+  x-api-owner: customers-owner@example.com
+  x-backup-approver: commerce-lead@example.com
+servers:
+  - url: https://api.example.com/customers/v1
+security:
+  - prupass: [customers.read]
+tags:
+  - name: customers
+paths:
+  /customers:
+    get:
+      operationId: listCustomers
+      summary: List customers
+      tags: [customers]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/CustomerStatus'}
+      responses:
+        '200':
+          description: Customers
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerList'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createCustomer
+      summary: Create an customer
+      tags: [customers]
+      security:
+        - prupass: [customers.write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NewCustomer'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Customer'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+  /customers/{customerId}:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema: {type: string, format: uuid, example: 3fa85f64-5717-4562-b3fc-2c963f66afa6}
+    get:
+      operationId: getCustomer
+      summary: Get one customer
+      tags: [customers]
+      responses:
+        '200':
+          description: Customer
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Customer'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+  /customers/{customerId}/cancellation:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: cancelCustomer
+      summary: Cancel an customer
+      tags: [customers]
+      security:
+        - prupass: [customers.write]
+      responses:
+        '202':
+          description: Cancellation accepted
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '500': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    prupass:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://prupass.example.com/oauth2/token
+          scopes:
+            customers.read: Read customers
+            customers.write: Create and change customers
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    CustomerStatus:
+      type: string
+      enum: [PLACED, SHIPPED, CANCELLED]
+    NewCustomer:
+      type: object
+      required: [customerId, items]
+      properties:
+        customerId: {type: string}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/CustomerItem'}
+    CustomerItem:
+      type: object
+      required: [sku, quantity]
+      properties:
+        sku: {type: string}
+        quantity: {type: integer, format: int32}
+    Customer:
+      type: object
+      required: [id, status, items]
+      properties:
+        id: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/CustomerStatus'}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/CustomerItem'}
+        createdAt: {type: string, format: date-time}
+    CustomerList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Customer'}
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
