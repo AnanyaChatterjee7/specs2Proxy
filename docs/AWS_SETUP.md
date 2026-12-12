@@ -70,7 +70,8 @@ branches too. Until then, the workflow won't appear under the Actions tab.
 3. The `deploy` job runs the tests, builds both images, pushes them to ECR and runs `sam deploy`.
    It takes about 10 minutes the first time.
 4. The `test-batch` job uploads the sample `orders` and `customers` specs. It runs them through
-   DEV, QA and STAGE on Fargate, then stops at the prod approval gate, so nothing is released. It
+   DEV, QA and STAGE on Fargate, then stops at the approval gates (the API subscription
+   approval, then the prod approval), so nothing is released. It
    passes when the log ends with `TEST BATCH PASSED`.
 
 ## Automatic deploys

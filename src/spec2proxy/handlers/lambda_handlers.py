@@ -43,21 +43,24 @@ def apis_to_run(event: dict[str, Any], _ctx=None) -> dict[str, Any]:
 
 
 def request_approval(event: dict[str, Any], _ctx=None) -> dict[str, Any]:
-    """Invoked with .waitForTaskToken. Stores the token on the open approval and notifies
-    the API Owner (or the backup when event.escalate is true)."""
+    """Invoked with .waitForTaskToken for one gate: event.gate is "subscription" (Associate
+    Director / Director) or "prod" (API Owners, the default). Stores the token on the gate's
+    open approvals and notifies the approvers (or the backups when event.escalate is true).
+    Nothing to decide (gate switched off, or no API reached it): answers straight away."""
     r = runner()
-    batch_id, token = event["batch_id"], event["taskToken"]
+    batch_id, token, gate = event["batch_id"], event["taskToken"], event.get("gate", "prod")
     if event.get("escalate"):
         r.escalate_expired(batch_id)
         batch = r.svc.store.get_batch(batch_id)
         for ap in batch.approvals:
-            if ap.get("decision") is None:
+            if ap.get("decision") is None and ap.get("gate", "prod") == gate:
                 ap["escalated"] = True
     else:
-        batch = r.request_approval(batch_id)
-    open_aps = [a for a in batch.approvals if a.get("decision") is None]
+        batch = r.request_approval(batch_id, gate)
+    open_aps = [a for a in batch.approvals if a.get("decision") is None and a.get("gate", "prod") == gate]
     if not open_aps:
-        _send_success(token, {"batch_id": batch_id, "approved": [], "nothing_to_approve": True})
+        _send_success(token, {"batch_id": batch_id, "gate": gate, "approved": _passed(r, batch_id, gate),
+                              "nothing_to_approve": True})
         return {"ok": True}
     for ap in open_aps:
         ap["task_token"] = token
@@ -66,18 +69,25 @@ def request_approval(event: dict[str, Any], _ctx=None) -> dict[str, Any]:
     return {"ok": True}
 
 
+def _passed(r: BatchRunner, batch_id: str, gate: str) -> list[str]:
+    return r.subscribed_unapproved(batch_id) if gate == "subscription" else r.approved_unreleased(batch_id)
+
+
 def decide(event: dict[str, Any], _ctx=None) -> dict[str, Any]:
     """Called by the approval UI/API: {"batch_id", "approver", "approve": bool, "comment"}.
-    The approver identity must come from the authenticated caller, not the request body,
-    when this is exposed through API Gateway."""
+    Decides whichever gate is open (subscription first, then prod). The approver identity
+    must come from the authenticated caller, not the request body, when this is exposed
+    through API Gateway."""
     r = runner()
     batch_id = event["batch_id"]
-    tokens = {a.get("task_token") for a in r.svc.store.get_batch(batch_id).approvals if a.get("decision") is None}
+    gate = r.open_gate(batch_id)
+    tokens = {a.get("task_token") for a in r.svc.store.get_batch(batch_id).approvals
+              if a.get("decision") is None and a.get("gate", "prod") == gate}
     batch = r.decide(batch_id, event["approver"], bool(event["approve"]), event.get("comment", ""), release=False)
-    if not any(a.get("decision") is None for a in batch.approvals):
+    if not any(a.get("decision") is None and a.get("gate", "prod") == gate for a in batch.approvals):
         for t in filter(None, tokens):
-            _send_success(t, {"batch_id": batch_id, "approved": r.approved_unreleased(batch_id)})
-    return {"batch_id": batch_id, "status": batch.status.value}
+            _send_success(t, {"batch_id": batch_id, "gate": gate, "approved": _passed(r, batch_id, gate)})
+    return {"batch_id": batch_id, "gate": gate, "status": batch.status.value}
 
 
 def release_api(event: dict[str, Any], _ctx=None) -> dict[str, Any]:
@@ -106,5 +116,5 @@ def _notify(batch_id: str, approvals: list[dict[str, Any]], evidence: str | None
         boto3.client("sns").publish(
             TopicArn=topic, Subject=f"Spec2Proxy: prod approval needed for batch {batch_id}",
             Message=json.dumps({"to": who, "batch_id": batch_id, "apis": ap["api_ids"], "evidence": evidence,
-                                "escalated": bool(ap.get("escalated"))}),
+                                "escalated": bool(ap.get("escalated")), "gate": ap.get("gate", "prod")}),
             MessageAttributes={"approver": {"DataType": "String", "StringValue": who}})

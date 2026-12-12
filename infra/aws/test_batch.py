@@ -48,7 +48,7 @@ def reached_approval(sfn, execution_arn: str) -> bool:
     for page in pages:
         for ev in page["events"]:
             d = ev.get("stateEnteredEventDetails")
-            if d and d.get("name") in ("WaitForApproval", "Finalize"):
+            if d and d.get("name") in ("WaitForSubscriptionApproval", "WaitForApproval", "Finalize"):
                 return True
     return False
 
@@ -102,18 +102,29 @@ def main() -> int:
 
     ok = apis and all(x.get("status") == "ready_for_approval" for x in apis)
     if a.leave_waiting and ok:
-        print("\nLeft WAITING at the approval gate. To approve, open Lambda > " + out["DecideFunction"]
+        def event(who: str) -> str:
+            return "  " + json.dumps({"batch_id": batch["batch_id"], "approver": who, "approve": True,
+                                      "comment": "approved from the console"})
+        open_aps = [p for p in status.get("approvals", []) if p.get("decision") is None]
+        sub = [p for p in open_aps if p.get("gate") == "subscription"]
+        print("\nLeft WAITING. To approve, open Lambda > " + out["DecideFunction"]
               + " > Test and run each event below (set approve to false to reject):")
-        for p in status.get("approvals", []):
-            if p.get("decision") is None:
-                print("  " + json.dumps({"batch_id": batch["batch_id"], "approver": p["approver"],
-                                         "approve": True, "comment": "approved from the console"}))
+        if sub:
+            print(" 1. API subscription approval (Associate Director / Director):")
+            for p in sub:
+                print(event(p["approver"]) + f"   # {p.get('level')}: {', '.join(p['api_ids'])}")
+            print(" 2. Then the prod approval (API Owners):")
+            for owner in sorted({x.get("owner") for x in apis if x.get("owner")}):
+                print(event(owner))
+        else:
+            for p in open_aps:
+                print(event(p["approver"]))
         print("TEST BATCH PASSED")
         return 0
 
     if sfn.describe_execution(executionArn=arn)["status"] == "RUNNING":
-        sfn.stop_execution(executionArn=arn, cause="post-deploy test batch: stopped at the approval gate")
-        print("stopped the execution at the approval gate (nothing released)")
+        sfn.stop_execution(executionArn=arn, cause="post-deploy test batch: stopped at the approval gates")
+        print("stopped the execution at the approval gates (nothing released)")
 
     print("TEST BATCH PASSED" if ok else "TEST BATCH FAILED (see the step logs in CloudWatch: " + out.get("StepLogGroup", "") + ")")
     return 0 if ok else 1

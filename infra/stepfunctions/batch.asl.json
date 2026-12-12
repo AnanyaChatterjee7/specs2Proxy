@@ -61,7 +61,89 @@
         }
       },
       "ResultPath": "$.results",
-      "Next": "WaitForApproval"
+      "Next": "WaitForSubscriptionApproval"
+    },
+    "WaitForSubscriptionApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RequestApprovalFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id",
+          "taskToken.$": "$$.Task.Token",
+          "gate": "subscription"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.subscription",
+      "TimeoutSeconds": 86400,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": "$.timeout",
+          "Next": "WaitForBackupSubscriptionApproval"
+        }
+      ],
+      "Next": "AnythingSubscribed"
+    },
+    "WaitForBackupSubscriptionApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${RequestApprovalFn}",
+        "Payload": {
+          "batch_id.$": "$.batch_id",
+          "taskToken.$": "$$.Task.Token",
+          "gate": "subscription",
+          "escalate": true
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.subscription",
+      "TimeoutSeconds": 86400,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": "$.timeout",
+          "Next": "ApprovalExpired"
+        }
+      ],
+      "Next": "AnythingSubscribed"
+    },
+    "AnythingSubscribed": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.subscription.approved[0]",
+          "IsPresent": true,
+          "Next": "WaitForApproval"
+        }
+      ],
+      "Default": "Finalize"
     },
     "WaitForApproval": {
       "Type": "Task",
@@ -70,7 +152,8 @@
         "FunctionName": "${RequestApprovalFn}",
         "Payload": {
           "batch_id.$": "$.batch_id",
-          "taskToken.$": "$$.Task.Token"
+          "taskToken.$": "$$.Task.Token",
+          "gate": "prod"
         }
       },
       "Retry": [
@@ -105,6 +188,7 @@
         "Payload": {
           "batch_id.$": "$.batch_id",
           "taskToken.$": "$$.Task.Token",
+          "gate": "prod",
           "escalate": true
         }
       },
@@ -266,7 +350,7 @@
     "ExpiredFail": {
       "Type": "Fail",
       "Error": "ApprovalExpired",
-      "Cause": "Neither the API Owner nor the backup approver answered in time"
+      "Cause": "Neither the approver nor the backup approver answered in time"
     }
   }
 }

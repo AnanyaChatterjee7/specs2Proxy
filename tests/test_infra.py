@@ -225,3 +225,15 @@ def test_state_machines_run_the_task_family_so_waiting_batches_survive_a_redeplo
     for name in ("BatchStateMachine", "ApiStateMachine"):
         subs = res[name]["Properties"]["DefinitionSubstitutions"]["TaskDefinitionArn"]["If"]
         assert {subs[1]["Sub"], subs[2]["Sub"]} == fams, name   # a family, not !Ref (a revision ARN)
+
+
+
+def test_batch_machine_asks_the_subscription_approval_before_prod():
+    sm = json.loads((ROOT / "infra/stepfunctions/batch.asl.json").read_text())
+    st = sm["States"]
+    assert st["RunApis"]["Next"] == "WaitForSubscriptionApproval"
+    sub = st["WaitForSubscriptionApproval"]
+    assert sub["Resource"].endswith("waitForTaskToken") and sub["Parameters"]["Payload"]["gate"] == "subscription"
+    assert sub["Catch"][0]["Next"] == "WaitForBackupSubscriptionApproval"
+    assert st["AnythingSubscribed"]["Choices"][0]["Next"] == "WaitForApproval"
+    assert st["WaitForApproval"]["Parameters"]["Payload"]["gate"] == "prod"
