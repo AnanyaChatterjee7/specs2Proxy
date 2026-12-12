@@ -101,6 +101,25 @@ After the first run, every merge into `main` deploys to `spec2proxy-dev` on its 
 
 Kong logs are in the step log group, streams starting with `kong/`.
 
+## Calling a real gateway yourself: demo-gateway
+
+In aws-kong mode the gateways live inside each pipeline task and only answer on its
+localhost. The Finalize output lists each API's gateway URLs per environment, with
+`reachable_after_run: false`. To call a Kong gateway yourself:
+
+1. Open https://checkip.amazonaws.com and copy your IP address.
+2. Actions > **demo-gateway** > Run workflow. Paste the address, pick how many minutes (default 60).
+3. After about 3 minutes the run summary shows the gateway address and PowerShell calls:
+   no token gives 401, a token without the API's role gives 403, and a valid token gives 200.
+
+The workflow starts one task with the orders and customers APIs deployed by the pipeline.
+It opens ports 8443 (gateway) and 8765 (mock issuer) to your address only, and the address is
+never printed. When the time is up, the task stops and the ports are closed again. A
+cancelled run cleans up the same way. It costs about 0.10 USD an hour.
+
+The first time, update the bootstrap stack (step 2, **spec2proxy**) so the deploy role may
+open and close those ports. It may do that only on the demo's security group.
+
 ## Later: switching on the real integrations
 
 In **Secrets Manager**, replace `REPLACE_ME` in `spec2proxy/github-token`,

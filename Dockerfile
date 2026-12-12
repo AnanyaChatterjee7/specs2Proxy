@@ -12,6 +12,7 @@ COPY config ./config
 COPY rules ./rules
 COPY prompts ./prompts
 COPY kong-plugins ./kong-plugins
+COPY samples/specs ./samples/specs
 RUN pip install --no-cache-dir ".[aws,claude]"
 ENV SPEC2PROXY_HOME=/app SPEC2PROXY_CONFIG=/app/config/spec2proxy.yaml SPEC2PROXY_WORK_DIR=/tmp/spec2proxy
 ENTRYPOINT []

@@ -187,3 +187,32 @@ def test_api_machine_reads_the_step_runner_exit_code_by_name():
     api = json.loads((ROOT / "infra/stepfunctions/api.asl.json").read_text())
     sel = api["States"]["RunPipeline"]["ResultSelector"]["exit_codes.$"]
     assert "spec2proxy" in sel
+
+
+def test_demo_gateway_opens_only_one_ip_and_cleans_up():
+    t = _template("infra/template.yaml")
+    sg = t["Resources"]["DemoSecurityGroup"]["Properties"]
+    assert "SecurityGroupIngress" not in sg   # inbound only while a demo runs, from one IP
+    assert {"Key": "spec2proxy-demo", "Value": "true"} in sg["Tags"]
+    for out in ("ClusterName", "KongTaskDefinition", "PublicSubnets", "DemoSecurityGroupId", "StepLogGroup"):
+        assert out in t["Outputs"], out
+
+    boot = _template("infra/bootstrap/github-oidc-role.yaml")
+    stmts = boot["Resources"]["DeployRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    ingress = next(s for s in stmts if s.get("Sid") == "DemoGatewayIngress")
+    assert ingress["Condition"] == {"StringEquals": {"aws:ResourceTag/spec2proxy-demo": "true"}}
+
+    wf = (ROOT / ".github/workflows/demo-gateway.yml").read_text()
+    assert "workflow_dispatch" in wf and "push:" not in wf and "schedule:" not in wf
+    assert "{{ inputs.your_ip" not in wf and "{{ github.event.inputs.your_ip" not in wf  # never echoed
+    assert "::add-mask::" in wf and "/32" in wf
+    assert "if: always()" in wf and "revoke-security-group-ingress" in wf and "stop-task" in wf
+    assert '"--minutes"' in wf and "demo-gateway" in wf
+
+
+def test_demo_gateway_command_and_samples_ship_in_the_image():
+    from spec2proxy import cli
+
+    assert (ROOT / "samples/specs/orders.yaml").exists() and (ROOT / "samples/specs/customers.yaml").exists()
+    assert "COPY samples/specs ./samples/specs" in (ROOT / "Dockerfile").read_text()
+    assert cli.cmd_demo_gateway.__doc__

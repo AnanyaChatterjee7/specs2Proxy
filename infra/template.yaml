@@ -125,6 +125,19 @@ Resources:
       SecurityGroupEgress:
         - {IpProtocol: "-1", CidrIp: 0.0.0.0/0}
 
+  # The demo-gateway workflow's task: no inbound rules here. The workflow opens the dev
+  # gateway (8443) and the mock issuer (8765) to one caller's IP while the demo runs and
+  # removes the rules afterwards. The tag is what lets the deploy role change its rules.
+  DemoSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Spec2Proxy demo gateway - inbound opened per demo to one IP
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/0}
+      Tags:
+        - {Key: spec2proxy-demo, Value: "true"}
+
   # ---------------------------------------------------------------- data
   StateTable:
     Type: AWS::DynamoDB::Table
@@ -630,3 +643,7 @@ Outputs:
   DecideFunction: {Value: !Ref DecideFn}
   StepLogGroup: {Value: !Ref StepLogs}
   PipelineMode: {Value: !Ref PipelineMode}
+  ClusterName: {Value: !Ref Cluster}
+  KongTaskDefinition: {Value: !Ref KongStepTask}
+  PublicSubnets: {Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]}
+  DemoSecurityGroupId: {Value: !GetAtt DemoSecurityGroup.GroupId}
