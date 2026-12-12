@@ -208,6 +208,7 @@ def test_demo_gateway_opens_only_one_ip_and_cleans_up():
     assert "::add-mask::" in wf and "/32" in wf
     assert "if: always()" in wf and "revoke-security-group-ingress" in wf and "stop-task" in wf
     assert '"--minutes"' in wf and "demo-gateway" in wf
+    assert wf.count("for port in 8443 8643 8765; do") == 2   # dev + stage + issuer, opened and revoked
 
 
 def test_demo_gateway_command_and_samples_ship_in_the_image():

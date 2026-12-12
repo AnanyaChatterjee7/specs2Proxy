@@ -1,6 +1,6 @@
 # Hands-on demo of the aws-kong sandbox: starts ONE throwaway Kong task on AWS, deploys the
 # orders and customers sample APIs to it through the real pipeline (deck sync + smoke tests),
-# and opens the dev gateway (https, 8443) and the mock Entra issuer (8765) to ONE IP address
+# and opens the dev (https, 8443) and stage (https, 8643) gateways and the mock Entra issuer (8765) to ONE IP address
 # for `minutes`. Then the task stops by itself, which removes every gateway in it, and this
 # workflow removes the inbound rules again. Cost: one 2 vCPU / 4 GB Fargate task for the
 # demo, about 0.10 USD an hour.
@@ -88,7 +88,7 @@ jobs:
 
       - name: Open the demo ports to your IP only
         run: |
-          for port in 8443 8765; do
+          for port in 8443 8643 8765; do
             if ! err=$(aws ec2 authorize-security-group-ingress --group-id "$SG" \
                  --ip-permissions "IpProtocol=tcp,FromPort=$port,ToPort=$port,IpRanges=[{CidrIp=$CIDR,Description=spec2proxy-demo}]" \
                  2>&1 >/dev/null); then
@@ -105,6 +105,8 @@ jobs:
               # The dev gateway listens on all interfaces (the security group decides who gets in).
               {"name": "kong-dev", "environment": [
                   {"name": "KONG_PROXY_LISTEN", "value": "0.0.0.0:8000, 0.0.0.0:8443 ssl"}]},
+              {"name": "kong-stage", "environment": [
+                  {"name": "KONG_PROXY_LISTEN", "value": "0.0.0.0:8200, 0.0.0.0:8643 ssl"}]},
               {"name": "spec2proxy", "command": [
                   "spec2proxy", "demo-gateway", "samples/specs/orders.yaml", "samples/specs/customers.yaml",
                   "--minutes", os.environ["MINUTES"]]},
@@ -163,12 +165,17 @@ jobs:
           curl.exe -k -i -H "Authorization: Bearer \$norole" https://$PUBIP:8443/orders/v1/orders  # 403: no orders.read role
           curl.exe -k -i -H "Authorization: Bearer \$good" https://$PUBIP:8443/orders/v1/orders    # 200 from the upstream stand-in
           curl.exe -k -i -H "Authorization: Bearer \$good" https://$PUBIP:8443/customers/v1/customers
+
+          # STAGE gateway (its own Kong, same pipeline deploy)
+          curl.exe -k -i https://$PUBIP:8643/customers/v1/customers                                     # 401
+          curl.exe -k -i -H "Authorization: Bearer \$norole" https://$PUBIP:8643/customers/v1/customers  # 403
+          curl.exe -k -i -H "Authorization: Bearer \$good" https://$PUBIP:8643/customers/v1/customers    # 200
           \`\`\`
 
           The response headers include \`Via: kong/3.9...\` and \`X-Kong-Upstream-Latency\`, set by Kong itself.
           Tokens come from the mock Entra issuer in the same task (test clients from config/mock_entra_clients.yaml).
           EOF
-          echo "gateway: https://$PUBIP:8443  (see the run summary for the calls)"
+          echo "gateways: dev https://$PUBIP:8443, stage https://$PUBIP:8643  (see the run summary for the calls)"
 
       - name: Keep it up
         run: sleep $(( MINUTES * 60 ))
@@ -196,7 +203,7 @@ jobs:
             echo "task $state"
           fi
           if [ -n "${SG:-}" ] && [ -n "${CIDR:-}" ]; then
-            for port in 8443 8765; do
+            for port in 8443 8643 8765; do
               aws ec2 revoke-security-group-ingress --group-id "$SG" \
                 --ip-permissions "IpProtocol=tcp,FromPort=$port,ToPort=$port,IpRanges=[{CidrIp=$CIDR}]" >/dev/null 2>&1 || true
             done

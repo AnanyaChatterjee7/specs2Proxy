@@ -114,7 +114,7 @@ localhost. The Finalize output lists each API's gateway URLs per environment, wi
    no token gives 401, a token without the API's role gives 403, and a valid token gives 200.
 
 The workflow starts one task with the orders and customers APIs deployed by the pipeline.
-It opens ports 8443 (gateway) and 8765 (mock issuer) to your address only, and the address is
+It opens ports 8443 (dev gateway), 8643 (stage gateway) and 8765 (mock issuer) to your address only, and the address is
 never printed. When the time is up, the task stops and the ports are closed again. A
 cancelled run cleans up the same way. It costs about 0.10 USD an hour.
 
