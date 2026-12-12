@@ -46,7 +46,7 @@ def fake_fetch(issuer, extra_keys=()):
 
 def test_profile_extends_base_config(oss):
     assert oss.kong["auth_plugin"] == "jwt" and oss.kong["mode"] == "oss"
-    assert oss.batch["parallelism"] == 10                       # inherited
+    assert oss.batch["parallelism"] == 50                       # inherited
     assert oss.env("stage").kong_addr == "http://127.0.0.1:8201"
     assert oss.raw_env("stage")["negative_test_client_secret"]
 
