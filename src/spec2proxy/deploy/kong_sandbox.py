@@ -35,9 +35,10 @@ def _wait(url: str, timeout: float, what: str) -> None:
 
 
 def start(cfg: Config, specs: dict[str, str], work_dir: str | Path, envs: list[str] | None = None,
-          timeout: float = 180) -> dict[str, Any]:
+          timeout: float = 180, issuer_host: str = "127.0.0.1") -> dict[str, Any]:
     """Starts the mock issuer and the upstream stand-in for `specs` ({api_id: spec path or
-    s3 uri}), then waits for the Kong Admin API of each environment in `envs`."""
+    s3 uri}), then waits for the Kong Admin API of each environment in `envs`.
+    issuer_host 0.0.0.0 lets a caller outside the task fetch tokens (demo-gateway only)."""
     import yaml
 
     from ..auth.mock_entra import MockEntraIssuer, MockEntraSettings
@@ -54,7 +55,7 @@ def start(cfg: Config, specs: dict[str, str], work_dir: str | Path, envs: list[s
         clients_path = ROOT / clients_path
     clients = (yaml.safe_load(clients_path.read_text()) or {}).get("clients", {}) if clients_path.exists() else {}
     issuer = MockEntraIssuer(MockEntraSettings.from_issuer_config(block, clients), key_file=work / "issuer-key.pem")
-    servers = [serve_entra(issuer, "127.0.0.1", 8765, background=True)]
+    servers = [serve_entra(issuer, issuer_host, 8765, background=True)]
 
     # The upstream stand-in names each API after its file, so the file is <api_id>.yaml.
     for api_id, spec in specs.items():

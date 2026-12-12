@@ -1,0 +1,204 @@
+# Hands-on demo of the aws-kong sandbox: starts ONE throwaway Kong task on AWS, deploys the
+# orders and customers sample APIs to it through the real pipeline (deck sync + smoke tests),
+# and opens the dev gateway (https, 8443) and the mock Entra issuer (8765) to ONE IP address
+# for `minutes`. Then the task stops by itself, which removes every gateway in it, and this
+# workflow removes the inbound rules again. Cost: one 2 vCPU / 4 GB Fargate task for the
+# demo, about 0.10 USD an hour.
+#
+# Your IP is read from the run's inputs and never printed (the repository is public). The
+# run summary shows the gateway's address and ready-to-paste calls.
+#
+# Needs the bootstrap stack (infra/bootstrap/github-oidc-role.yaml) with the
+# DemoGatewayIngress statement, and spec2proxy-dev deployed with DemoSecurityGroup.
+name: demo-gateway
+
+on:
+  workflow_dispatch:
+    inputs:
+      your_ip:
+        description: "Your public IPv4 address (see https://checkip.amazonaws.com). Only this address can call the demo."
+        required: true
+        type: string
+      minutes:
+        description: "How long to keep the gateway up (5 to 120 minutes)"
+        default: "60"
+        type: string
+      stack_name:
+        description: "CloudFormation stack (must start with spec2proxy-)"
+        default: spec2proxy-dev
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: demo-gateway
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      STACK: ${{ inputs.stack_name }}
+      MINUTES: ${{ inputs.minutes }}
+    steps:
+      - name: Check inputs
+        run: |
+          # Read the IP from the event file so it never appears in the (public) log.
+          IP=$(jq -r '.inputs.your_ip' "$GITHUB_EVENT_PATH" | tr -d '[:space:]')
+          echo "::add-mask::$IP"
+          python3 - "$IP" "$MINUTES" "$STACK" <<'PY'
+          import ipaddress, sys
+          ip, minutes, stack = sys.argv[1:]
+          try:
+              addr = ipaddress.IPv4Address(ip)
+          except ValueError:
+              sys.exit("your_ip must be one IPv4 address, such as the one https://checkip.amazonaws.com shows")
+          if not addr.is_global:
+              sys.exit("your_ip must be a public address (https://checkip.amazonaws.com shows yours)")
+          if not minutes.isdigit() or not 5 <= int(minutes) <= 120:
+              sys.exit("minutes must be a whole number from 5 to 120")
+          if not stack.startswith("spec2proxy-"):
+              sys.exit("stack_name must start with spec2proxy-")
+          PY
+          echo "CIDR=$IP/32" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Read the stack
+        run: |
+          out() { aws cloudformation describe-stacks --stack-name "$STACK" \
+                    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          SG=$(out DemoSecurityGroupId)
+          if [ -z "$SG" ] || [ "$SG" = "None" ]; then
+            echo "::error::$STACK has no DemoSecurityGroupId output: deploy it with deploy-aws first"; exit 1
+          fi
+          {
+            echo "SG=$SG"
+            echo "CLUSTER=$(out ClusterName)"
+            echo "TASKDEF=$(out KongTaskDefinition)"
+            echo "SUBNETS=$(out PublicSubnets)"
+            echo "LOGS=$(out StepLogGroup)"
+          } >> "$GITHUB_ENV"
+
+      - name: Open the demo ports to your IP only
+        run: |
+          for port in 8443 8765; do
+            if ! err=$(aws ec2 authorize-security-group-ingress --group-id "$SG" \
+                 --ip-permissions "IpProtocol=tcp,FromPort=$port,ToPort=$port,IpRanges=[{CidrIp=$CIDR,Description=spec2proxy-demo}]" \
+                 2>&1 >/dev/null); then
+              grep -q Duplicate <<<"$err" || { echo "$err"; exit 1; }
+            fi
+            echo "port $port open to your IP"
+          done
+
+      - name: Start the demo task
+        run: |
+          OVR=$(python3 - <<'PY'
+          import json, os
+          print(json.dumps({"containerOverrides": [
+              # The dev gateway listens on all interfaces (the security group decides who gets in).
+              {"name": "kong-dev", "environment": [
+                  {"name": "KONG_PROXY_LISTEN", "value": "0.0.0.0:8000, 0.0.0.0:8443 ssl"}]},
+              {"name": "spec2proxy", "command": [
+                  "spec2proxy", "demo-gateway", "samples/specs/orders.yaml", "samples/specs/customers.yaml",
+                  "--minutes", os.environ["MINUTES"]]},
+          ]}))
+          PY
+          )
+          TASK=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$TASKDEF" --launch-type FARGATE \
+                   --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=ENABLED}" \
+                   --overrides "$OVR" --started-by spec2proxy-demo --query 'tasks[0].taskArn' --output text)
+          echo "TASK=$TASK" >> "$GITHUB_ENV"
+          echo "task $TASK"
+          aws ecs wait tasks-running --cluster "$CLUSTER" --tasks "$TASK"
+          ENI=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" \
+                  --query "tasks[0].attachments[0].details[?name=='networkInterfaceId'].value" --output text)
+          PUBIP=$(aws ec2 describe-network-interfaces --network-interface-ids "$ENI" \
+                    --query 'NetworkInterfaces[0].Association.PublicIp' --output text)
+          echo "PUBIP=$PUBIP" >> "$GITHUB_ENV"
+          echo "running at $PUBIP"
+
+      - name: Wait for the deploys and smoke tests
+        run: |
+          STREAM="step/spec2proxy/${TASK##*/}"
+          for i in $(seq 1 60); do
+            msgs=$(aws logs get-log-events --log-group-name "$LOGS" --log-stream-name "$STREAM" \
+                     --query 'events[].message' --output text 2>/dev/null || true)
+            if grep -q "DEMO READY" <<<"$msgs"; then echo "$msgs" | tail -40; exit 0; fi
+            state=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" --query 'tasks[0].lastStatus' --output text)
+            if grep -q "DEMO FAILED" <<<"$msgs" || [ "$state" = STOPPED ]; then
+              echo "$msgs" | tail -80
+              echo "::error::the demo task did not get ready (logs: $LOGS / $STREAM)"; exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::not ready after 10 minutes (logs: $LOGS / $STREAM)"; exit 1
+
+      - name: How to call it
+        run: |
+          TENANT=00000000-0000-0000-0000-000000000000
+          UNTIL=$(date -u -d "+$MINUTES minutes" '+%H:%M UTC')
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Demo Kong gateway is up until about $UNTIL
+
+          A real Kong 3.9 OSS gateway on AWS Fargate, with the **orders** and **customers** APIs deployed
+          by the pipeline (deck sync) and smoke-tested. Only the IP you entered can reach it.
+          The certificate is self-signed, hence \`-k\`.
+
+          Run these in PowerShell:
+
+          \`\`\`powershell
+          \$tok = 'http://$PUBIP:8765/$TENANT/oauth2/v2.0/token'
+          \$scope = 'api://prupass-apis/.default'
+          \$good = (Invoke-RestMethod -Method Post -Uri \$tok -Body @{grant_type='client_credentials'; client_id='spec2proxy-test-client'; client_secret='mock-secret-change-me'; scope=\$scope}).access_token
+          \$norole = (Invoke-RestMethod -Method Post -Uri \$tok -Body @{grant_type='client_credentials'; client_id='spec2proxy-norole-client'; client_secret='mock-norole-secret'; scope=\$scope}).access_token
+
+          curl.exe -k -i https://$PUBIP:8443/orders/v1/orders                                     # 401: no token
+          curl.exe -k -i -H "Authorization: Bearer \$norole" https://$PUBIP:8443/orders/v1/orders  # 403: no orders.read role
+          curl.exe -k -i -H "Authorization: Bearer \$good" https://$PUBIP:8443/orders/v1/orders    # 200 from the upstream stand-in
+          curl.exe -k -i -H "Authorization: Bearer \$good" https://$PUBIP:8443/customers/v1/customers
+          \`\`\`
+
+          The response headers include \`Via: kong/3.9...\` and \`X-Kong-Upstream-Latency\`, set by Kong itself.
+          Tokens come from the mock Entra issuer in the same task (test clients from config/mock_entra_clients.yaml).
+          EOF
+          echo "gateway: https://$PUBIP:8443  (see the run summary for the calls)"
+
+      - name: Keep it up
+        run: sleep $(( MINUTES * 60 ))
+
+      # The first credentials may have expired during the demo.
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: always()
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Stop the task and close the ports
+        if: always()
+        run: |
+          if [ -n "${TASK:-}" ]; then
+            for i in $(seq 1 20); do
+              state=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$TASK" --query 'tasks[0].lastStatus' --output text)
+              [ "$state" = STOPPED ] && break
+              # Cancelled, failed or overran: stop it now.
+              if [ "${{ job.status }}" != success ] || [ "$i" -ge 10 ]; then
+                aws ecs stop-task --cluster "$CLUSTER" --task "$TASK" --reason "demo over" >/dev/null || true
+              fi
+              sleep 30
+            done
+            echo "task $state"
+          fi
+          if [ -n "${SG:-}" ] && [ -n "${CIDR:-}" ]; then
+            for port in 8443 8765; do
+              aws ec2 revoke-security-group-ingress --group-id "$SG" \
+                --ip-permissions "IpProtocol=tcp,FromPort=$port,ToPort=$port,IpRanges=[{CidrIp=$CIDR}]" >/dev/null 2>&1 || true
+            done
+            echo "demo ports closed"
+          fi

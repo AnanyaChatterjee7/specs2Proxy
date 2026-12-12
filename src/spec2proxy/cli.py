@@ -15,6 +15,9 @@
   spec2proxy mock-entra --mint CLIENT_ID [--roles R ...]     print one signed mock token
   spec2proxy jwks-sync --env ENV [--write-only]   Kong OSS: issuer signing keys -> jwt_secrets (decK)
   spec2proxy mock-upstream SPEC|DIR ... [--port 8780]         spec-shaped upstream stand-in
+  spec2proxy demo-gateway SPEC|DIR ... [--minutes 60]
+                                                  aws-kong task only: deploy to the sandbox Kong,
+                                                  keep it up for a hands-on demo, then exit
 """
 from __future__ import annotations
 
@@ -137,6 +140,35 @@ def _start_kong_sandbox(a, runner, specs: dict[str, str], envs: list[str]) -> No
         from .deploy import kong_sandbox
 
         kong_sandbox.start(runner.svc.config, specs, a.work_dir, envs)
+
+
+def cmd_demo_gateway(a) -> int:
+    """Inside a KongStepTask started by the demo-gateway workflow: runs the specs through the
+    pipeline on the task's own Kong gateways (real deck syncs and smoke tests), prints
+    DEMO READY, keeps the gateways up for --minutes so a person can call the dev gateway,
+    then exits, which stops the task and every gateway in it."""
+    import time
+
+    from .deploy import kong_sandbox
+    from .factory import build_services
+    from .orchestrator.batch import BatchRunner
+    from .spec.loader import api_id_of
+
+    cfg = load_config(a.config)
+    specs = {api_id_of(load_spec(str(s)), fallback=s.stem): str(s) for s in _collect(a.specs)}
+    kong_sandbox.start(cfg, specs, a.work_dir, ["dev", "qa", "stage"], issuer_host="0.0.0.0")
+    runner = BatchRunner(build_services("kong-live", cfg, a.work_dir))
+    batch = runner.create_batch([{"spec": p} for p in specs.values()])
+    runner.run(batch.batch_id)
+    status = runner.status(batch.batch_id)
+    print(json.dumps(status, indent=2, default=str), flush=True)
+    if any(x["status"] != ApiStatus.READY_FOR_APPROVAL.value for x in status["apis"]):
+        print("DEMO FAILED: an API did not pass its deploys and smoke tests", flush=True)
+        return 2
+    print(f"DEMO READY for {a.minutes} minutes", flush=True)
+    time.sleep(a.minutes * 60)
+    print("DEMO OVER: stopping the gateways", flush=True)
+    return 0
 
 
 def cmd_release(a) -> int:
@@ -314,6 +346,11 @@ def main(argv: list[str] | None = None) -> int:
     mu.add_argument("--host", default="127.0.0.1")
     mu.add_argument("--port", type=int, default=8780)
     mu.set_defaults(fn=cmd_mock_upstream)
+
+    dg = sub.add_parser("demo-gateway", help="aws-kong task only: hands-on demo of the sandbox Kong")
+    dg.add_argument("specs", nargs="+")
+    dg.add_argument("--minutes", type=int, default=60)
+    dg.set_defaults(fn=cmd_demo_gateway)
 
     a = p.parse_args(argv)
     try:

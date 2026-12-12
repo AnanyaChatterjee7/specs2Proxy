@@ -279,6 +279,17 @@ Resources:
                          ec2:RevokeSecurityGroupEgress, ec2:DescribeSecurityGroups, ec2:CreateTags, ec2:DeleteTags,
                          ec2:DescribeAvailabilityZones, ec2:DescribeAccountAttributes, ec2:DescribeNetworkInterfaces]
                 Resource: "*"
+              # ---- demo-gateway workflow: open/close the demo task's security group to one
+              # IP for the demo, and stop the demo task if the workflow is cancelled
+              - Sid: DemoGatewayIngress
+                Effect: Allow
+                Action: [ec2:AuthorizeSecurityGroupIngress, ec2:RevokeSecurityGroupIngress]
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+                Condition: {StringEquals: {aws:ResourceTag/spec2proxy-demo: "true"}}
+              - Sid: DemoGatewayStop
+                Effect: Allow
+                Action: [ecs:StopTask]
+                Resource: "*"
               # ---- Budget alert
               - Sid: Budgets
                 Effect: Allow
