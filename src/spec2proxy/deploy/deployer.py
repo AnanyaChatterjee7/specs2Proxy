@@ -222,7 +222,11 @@ def gateway_summary(config: Config, manifest: dict[str, Any], env_name: str) -> 
         "kong_services": services,
         "endpoints": [{"method": o["method"], "url": f"{base}{o['full_path']}" if base else o["full_path"],
                        "scopes": o.get("scopes", [])} for o in manifest.get("operations", [])],
-        "smoke_checks": "no token -> 401, token without the scope -> 403, valid token -> spec-valid 2xx",
+        "smoke_tests_passed": {
+            "call without a token": "refused with 401, as required",
+            "token without the API's role": "refused with 403, as required",
+            "valid token": "answered 2xx, matching the spec",
+        },
         "reachable_after_run": not sandbox,
         **({"note": "throwaway Kong inside the pipeline task; gone when the task ended"} if sandbox else {}),
     }

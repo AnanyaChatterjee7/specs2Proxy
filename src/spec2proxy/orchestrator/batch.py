@@ -233,8 +233,8 @@ class BatchRunner:
         except Exception as e:  # noqa: BLE001
             self.svc.flags.set_percent(api_id, 0)
             result = {"status": "rolled_back", "error": str(e), "log": ["deploy failed; flag held at 0%"]}
-        result["gateway"] = gateway_summary(self.cfg, manifest, "prod")
-        if result["status"] == "live":
+        if result["status"] == "live":   # the summary says the smoke tests passed: only then
+            result["gateway"] = gateway_summary(self.cfg, manifest, "prod")
             r.status = ApiStatus.LIVE
             r.mark_done(Step.PROD_RELEASE, result)
         else:
