@@ -5,7 +5,7 @@
 
 batch:
   max_apis_per_batch: 50      # slide 4: 50 APIs per batch (configurable)
-  parallelism: 10             # slide 4: 10 in parallel
+  parallelism: 50             # whole batch at once (slide 4 said 10; raised for shorter runs)
   max_fix_retries: 2          # slide 9: failed changes retry at most twice
 
 kong:
