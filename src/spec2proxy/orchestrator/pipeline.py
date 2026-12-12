@@ -19,7 +19,7 @@ import yaml
 from ..claude.client import ClaudeJobs
 from ..config import Config
 from ..contract.contract_tests import static_contract
-from ..deploy.deployer import Deployer, SmokeTester, write_deck
+from ..deploy.deployer import Deployer, SmokeTester, gateway_summary, write_deck
 from ..deploy.release import FlagProvider
 from ..evidence.pack import api_evidence
 from ..gateway import deck_gen
@@ -163,7 +163,8 @@ class ApiPipeline:
         failures = self.svc.smoke.smoke(manifest, env)
         if failures:
             raise StepError(f"{env} smoke tests failed: " + "; ".join(failures[:5]), details=failures)
-        return {"env": env, "smoke": "passed", "log": result.get("log", "")[-2000:]}
+        return {"env": env, "smoke": "passed", "log": result.get("log", "")[-2000:],
+                "gateway": gateway_summary(self.cfg, manifest, env)}
 
     def deploy_dev(self, run):
         return self._deploy(run, "dev")

@@ -176,16 +176,56 @@ class GatewaySmoke:
             from ..config import ROOT
             ca = str(ROOT / ca)
         spec = load_spec(manifest["spec_path"])
-        # Kong applies a sync to its router a few seconds later (worker_state_update_frequency),
-        # so "no route" 404s right after a deploy are retried for up to propagation_seconds.
+        # Kong applies a sync a few seconds later, and rebuilds its router and its plugin
+        # chain separately: right after a deploy a route can 404, or answer before its auth
+        # plugins are attached (200 where 401/403 is expected). Those are retried for up to
+        # propagation_seconds; a gateway that still lets calls through after that fails.
         deadline = time.monotonic() + float(self.config.kong.get("propagation_seconds", 30))
         delay = 1.0
         while True:
             failures = live_contract(spec, base, token, http=http_client(ca), forbidden_token=forbidden)
-            if not any(" returned 404" in f for f in failures) or time.monotonic() >= deadline:
+            if not any(_still_propagating(f) for f in failures) or time.monotonic() >= deadline:
                 return failures
             time.sleep(delay)
             delay = min(delay * 2, 5.0)
+
+
+def _still_propagating(failure: str) -> bool:
+    return " returned 404" in failure or "(PruPass not enforced)" in failure or "(scopes not enforced)" in failure
+
+
+def gateway_summary(config: Config, manifest: dict[str, Any], env_name: str) -> dict[str, Any]:
+    """Where an API was deployed in one environment: proxy URL per operation, Kong admin
+    address, Kong service and route names. Kept in the step output (and so in the batch's
+    Finalize output). A localhost gateway is a throwaway sandbox (aws-kong mode): the URLs
+    record what was deployed and tested, but nothing answers there once the task ends."""
+    from urllib.parse import urlparse
+
+    from ..gateway import deck_gen
+
+    raw = config.raw_env(env_name)
+    env = config.env(env_name)
+    base = (raw.get("gateway_url") or "").rstrip("/")
+    try:
+        deck = deck_gen.generate_deck(manifest, config)
+        services = [{"name": s["name"], "routes": [r["name"] for r in s.get("routes", [])]}
+                    for s in deck.get("services", [])]
+    except Exception:  # noqa: BLE001 - the summary must never fail a deploy
+        services = []
+    host = urlparse(base or env.kong_addr).hostname or ""
+    sandbox = host in ("localhost", "127.0.0.1")
+    return {
+        "env": env_name,
+        "gateway_url": base or None,
+        "kong_admin_url": env.kong_addr if config.kong.get("mode") != "konnect" else None,
+        "konnect_control_plane": env.konnect_control_plane if config.kong.get("mode") == "konnect" else None,
+        "kong_services": services,
+        "endpoints": [{"method": o["method"], "url": f"{base}{o['full_path']}" if base else o["full_path"],
+                       "scopes": o.get("scopes", [])} for o in manifest.get("operations", [])],
+        "smoke_checks": "no token -> 401, token without the scope -> 403, valid token -> spec-valid 2xx",
+        "reachable_after_run": not sandbox,
+        **({"note": "throwaway Kong inside the pipeline task; gone when the task ended"} if sandbox else {}),
+    }
 
 
 def write_deck(path: str | Path, deck_yaml: str) -> str:
