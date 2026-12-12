@@ -286,6 +286,7 @@ Resources:
   StepTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
+      Family: !Sub "${AWS::StackName}-step"
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
       Cpu: "1024"
@@ -315,6 +316,7 @@ Resources:
   KongStepTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
+      Family: !Sub "${AWS::StackName}-kong-step"
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
       Cpu: "2048"
@@ -541,7 +543,10 @@ Resources:
       Role: !GetAtt StatesRole.Arn
       DefinitionSubstitutions:
         ClusterArn: !GetAtt Cluster.Arn
-        TaskDefinitionArn: !If [IsKongMode, !Ref KongStepTask, !Ref StepTask]
+        # The family, not a revision ARN: RunTask then uses the latest active revision, so a
+        # batch waiting days at the approval gate still releases after a redeploy (CloudFormation
+        # deregisters the old revision when it replaces a task definition).
+        TaskDefinitionArn: !If [IsKongMode, !Sub "${AWS::StackName}-kong-step", !Sub "${AWS::StackName}-step"]
         SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
         SecurityGroupIds: !Ref TaskSecurityGroup
         AssignPublicIp: ENABLED
@@ -555,7 +560,10 @@ Resources:
       Role: !GetAtt StatesRole.Arn
       DefinitionSubstitutions:
         ClusterArn: !GetAtt Cluster.Arn
-        TaskDefinitionArn: !If [IsKongMode, !Ref KongStepTask, !Ref StepTask]
+        # The family, not a revision ARN: RunTask then uses the latest active revision, so a
+        # batch waiting days at the approval gate still releases after a redeploy (CloudFormation
+        # deregisters the old revision when it replaces a task definition).
+        TaskDefinitionArn: !If [IsKongMode, !Sub "${AWS::StackName}-kong-step", !Sub "${AWS::StackName}-step"]
         SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
         SecurityGroupIds: !Ref TaskSecurityGroup
         AssignPublicIp: ENABLED
