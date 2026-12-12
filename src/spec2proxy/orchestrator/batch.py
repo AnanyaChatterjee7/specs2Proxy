@@ -18,11 +18,24 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
+from ..deploy.deployer import gateway_summary
 from ..deploy.release import progressive_release
 from ..evidence.pack import write_batch_evidence
 from ..models import ApiRun, ApiStatus, Approval, Batch, BatchStatus, Step
 from ..spec.loader import api_id_of, load_spec
 from .pipeline import ApiPipeline, Services
+
+_DEPLOY_STEPS = (Step.DEPLOY_DEV, Step.DEPLOY_QA, Step.DEPLOY_STAGE, Step.PROD_RELEASE)
+
+
+def _gateways(r: ApiRun) -> dict[str, Any]:
+    """Per environment the API reached: gateway URL, endpoint URLs and Kong names."""
+    out = {}
+    for step in _DEPLOY_STEPS:
+        g = (r.outputs.get(step.value) or {}).get("gateway")
+        if g:
+            out[g["env"]] = g
+    return out
 
 
 class BatchTooLarge(ValueError):
@@ -220,6 +233,7 @@ class BatchRunner:
         except Exception as e:  # noqa: BLE001
             self.svc.flags.set_percent(api_id, 0)
             result = {"status": "rolled_back", "error": str(e), "log": ["deploy failed; flag held at 0%"]}
+        result["gateway"] = gateway_summary(self.cfg, manifest, "prod")
         if result["status"] == "live":
             r.status = ApiStatus.LIVE
             r.mark_done(Step.PROD_RELEASE, result)
@@ -254,5 +268,5 @@ class BatchRunner:
             "approvals": [{k: a[k] for k in ("approver", "backup_approver", "escalated", "decision", "api_ids")}
                           for a in batch.approvals],
             "apis": [{"api_id": r.api_id, "status": r.status.value, "failed_step": r.failed_step,
-                      "error": (r.error or "")[:200] or None} for r in runs],
+                      "error": (r.error or "")[:200] or None, "gateways": _gateways(r)} for r in runs],
         }

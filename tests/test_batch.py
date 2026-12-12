@@ -158,3 +158,52 @@ def test_reject_stops_prod(tmp_path, runner_factory):
     runner.decide(batch.batch_id, "owner@example.com", False, "not this week")
     assert set(statuses(runner, batch.batch_id).values()) == {ApiStatus.REJECTED}
     assert runner.svc.flags.values == {}
+
+
+def test_status_reports_where_each_api_was_deployed(tmp_path, runner_factory):
+    runner = runner_factory()
+    batch = runner.run(runner.create_batch(items(tmp_path, 1)).batch_id)
+    api = runner.status(batch.batch_id)["apis"][0]
+    assert set(api["gateways"]) == {"dev", "qa", "stage"}
+    dev = api["gateways"]["dev"]
+    assert dev["endpoints"] and dev["kong_services"] and "smoke_checks" in dev
+
+
+def test_gateway_summary_marks_the_aws_kong_sandbox_as_throwaway():
+    from spec2proxy.config import load_config
+    from spec2proxy.deploy.deployer import gateway_summary
+    from spec2proxy.spec.loader import load_spec
+    from spec2proxy.spec.manifest import build_manifest
+
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    cfg = load_config(root / "config/spec2proxy.aws-kong.yaml")
+    m = build_manifest(load_spec(root / "samples/specs/orders.yaml"), cfg)
+    g = gateway_summary(cfg, m, "stage")
+    assert g["gateway_url"] == "https://localhost:8643" and g["reachable_after_run"] is False
+    assert "https://localhost:8643/orders/v1/orders" in {e["url"] for e in g["endpoints"]}
+    assert g["kong_services"][0]["name"] == "orders"
+
+
+def test_smoke_waits_while_kong_attaches_auth_plugins(monkeypatch):
+    """Right after a sync Kong may serve a route before its auth plugins (200 instead of 401)."""
+    from spec2proxy.config import load_config
+    from spec2proxy.contract import contract_tests
+    from spec2proxy.deploy import deployer
+    from spec2proxy.spec.loader import load_spec
+    from spec2proxy.spec.manifest import build_manifest
+
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    cfg = load_config(root / "config/spec2proxy.aws-kong.yaml")
+    m = {**build_manifest(load_spec(root / "samples/specs/orders.yaml"), cfg),
+         "spec_path": str(root / "samples/specs/orders.yaml")}
+    answers = [["GET /orders: call without token returned 200, expected 401 (PruPass not enforced)"],
+               ["GET /orders: token without ['orders.read'] returned 200, expected 403 (scopes not enforced)"], []]
+    monkeypatch.setattr(contract_tests, "live_contract", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(deployer.time, "sleep", lambda s: None)
+    monkeypatch.setattr(contract_tests, "http_client", lambda ca=None: None)
+
+    class Tokens:
+        def get(self, env, scopes): return "t"
+
+    assert deployer.GatewaySmoke(cfg, Tokens(), "https://x").smoke(m, "qa") == []
+    assert answers == []
