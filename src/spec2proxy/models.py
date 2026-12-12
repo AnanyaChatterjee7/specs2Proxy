@@ -20,7 +20,9 @@ class Step(str, Enum):
     DEPLOY_QA = "deploy_qa"
     DEPLOY_STAGE = "deploy_stage"
     EVIDENCE_PACK = "evidence_pack"
-    # Batch-level from here: one prod approval per batch, then per-API release.
+    # Batch-level from here: the API subscription approval (Associate Director / Director),
+    # then one prod approval per batch, then per-API release.
+    SUBSCRIPTION_APPROVAL = "subscription_approval"
     PROD_APPROVAL = "prod_approval"
     PROD_RELEASE = "prod_release"
 
@@ -54,6 +56,7 @@ class ApiStatus(str, Enum):
 
 class BatchStatus(str, Enum):
     RUNNING = "running"
+    AWAITING_SUBSCRIPTION_APPROVAL = "awaiting_subscription_approval"
     AWAITING_APPROVAL = "awaiting_approval"
     RELEASING = "releasing"
     DONE = "done"
@@ -114,6 +117,8 @@ class Approval:
     decided_at: float | None = None
     api_ids: list[str] = field(default_factory=list)
     task_token: str | None = None          # Step Functions waitForTaskToken
+    gate: str = "prod"                     # "subscription" (AD / Director) or "prod" (API Owner)
+    level: str | None = None               # subscription gate: the approver's level
 
     @property
     def current_assignee(self) -> str:

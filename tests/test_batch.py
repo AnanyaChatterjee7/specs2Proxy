@@ -15,6 +15,15 @@ def items(tmp_path, n, prefix="api", owner="owner@example.com"):
     return [{"spec": make_spec(tmp_path, f"{prefix}{i:03d}", owner)} for i in range(n)]
 
 
+DIRECTOR = "director-api-platform@example.com"   # config: approval.subscription, "*" APIs
+AD = "ad-commerce@example.com"                    # config: orders, customers, payments
+
+
+def subscribe(runner, batch_id, who=DIRECTOR):
+    """Gate 1: the API subscription approval (Associate Director / Director)."""
+    return runner.decide(batch_id, who, True, "subscription approved")
+
+
 def statuses(runner, batch_id):
     return {r.api_id: r.status for r in runner.svc.store.list_apis(batch_id)}
 
@@ -39,8 +48,12 @@ def test_whole_batch_in_parallel_and_all_ready(tmp_path, runner_factory):
     batch = runner.run(batch.batch_id)
     assert runner.max_observed_parallel == 25
     assert set(statuses(runner, batch.batch_id).values()) == {ApiStatus.READY_FOR_APPROVAL}
-    assert batch.status == BatchStatus.AWAITING_APPROVAL
+    assert batch.status == BatchStatus.AWAITING_SUBSCRIPTION_APPROVAL
     assert len(batch.approvals) == 1 and len(batch.approvals[0]["api_ids"]) == 25  # one approval per batch
+    batch = subscribe(runner, batch.batch_id)
+    assert batch.status == BatchStatus.AWAITING_APPROVAL
+    prod = [a for a in batch.approvals if a["gate"] == "prod"]
+    assert len(prod) == 1 and len(prod[0]["api_ids"]) == 25
 
 
 def test_failed_api_does_not_block_batch_and_retries_from_failed_step(tmp_path, runner_factory, config):
@@ -128,6 +141,7 @@ def test_approval_timeout_goes_to_backup(tmp_path, runner_factory):
     runner = runner_factory(clock=lambda: now[0])
     batch = runner.create_batch(items(tmp_path, 2))
     runner.run(batch.batch_id)
+    subscribe(runner, batch.batch_id)
 
     with pytest.raises(PermissionError):
         runner.decide(batch.batch_id, "commerce-lead@example.com", True)   # backup too early
@@ -144,6 +158,7 @@ def test_prod_rollback_when_smoke_fails(tmp_path, runner_factory):
     runner = runner_factory(smoke=smoke)
     batch = runner.create_batch(items(tmp_path, 2))
     runner.run(batch.batch_id)
+    subscribe(runner, batch.batch_id)
     smoke.failing.add(("api001", "prod"))
     runner.decide(batch.batch_id, "owner@example.com", True)
     st = statuses(runner, batch.batch_id)
@@ -155,6 +170,7 @@ def test_reject_stops_prod(tmp_path, runner_factory):
     runner = runner_factory()
     batch = runner.create_batch(items(tmp_path, 2))
     runner.run(batch.batch_id)
+    subscribe(runner, batch.batch_id)
     runner.decide(batch.batch_id, "owner@example.com", False, "not this week")
     assert set(statuses(runner, batch.batch_id).values()) == {ApiStatus.REJECTED}
     assert runner.svc.flags.values == {}
@@ -207,3 +223,74 @@ def test_smoke_waits_while_kong_attaches_auth_plugins(monkeypatch):
 
     assert deployer.GatewaySmoke(cfg, Tokens(), "https://x").smoke(m, "qa") == []
     assert answers == []
+
+
+
+def test_subscription_approval_by_ad_or_director_comes_before_prod(tmp_path, runner_factory):
+    runner = runner_factory()
+    batch = runner.create_batch([{"spec": make_spec(tmp_path, "orders")}, {"spec": make_spec(tmp_path, "zeta")}])
+    batch = runner.run(batch.batch_id)
+    assert batch.status == BatchStatus.AWAITING_SUBSCRIPTION_APPROVAL
+    sub = {a["approver"]: (a["level"], a["api_ids"]) for a in batch.approvals}
+    assert sub == {AD: ("Associate Director", ["orders"]), DIRECTOR: ("Director", ["zeta"])}
+
+    with pytest.raises(PermissionError):           # the API Owner cannot skip gate 1
+        runner.decide(batch.batch_id, "owner@example.com", True)
+    with pytest.raises(PermissionError):           # the AD decides only the APIs assigned to them
+        runner.decide(batch.batch_id, "someone@example.com", True)
+
+    subscribe(runner, batch.batch_id, AD)
+    batch = subscribe(runner, batch.batch_id, DIRECTOR)
+    assert batch.status == BatchStatus.AWAITING_APPROVAL        # gate 2 opened by itself
+    batch = runner.decide(batch.batch_id, "owner@example.com", True)
+    assert batch.status == BatchStatus.DONE
+    assert set(statuses(runner, batch.batch_id).values()) == {ApiStatus.LIVE}
+
+    events = [(e["event"], e["detail"].get("level")) for e in runner.svc.store.audit_log(batch.batch_id)]
+    assert ("subscription_approved", "Associate Director") in events and ("subscription_approved", "Director") in events
+    st = runner.status(batch.batch_id)
+    assert {a["gate"] for a in st["approvals"]} == {"subscription", "prod"}
+    assert st["apis"][0]["subscription_approval"]["level"] in ("Associate Director", "Director")
+
+
+def test_subscription_rejected_never_reaches_prod(tmp_path, runner_factory):
+    runner = runner_factory()
+    batch = runner.create_batch(items(tmp_path, 2))
+    runner.run(batch.batch_id)
+    batch = runner.decide(batch.batch_id, DIRECTOR, False, "no business case")
+    assert batch.status == BatchStatus.DONE and not [a for a in batch.approvals if a["gate"] == "prod"]
+    runs = runner.svc.store.list_apis(batch.batch_id)
+    assert {r.status for r in runs} == {ApiStatus.REJECTED}
+    assert {r.failed_step for r in runs} == {"subscription_approval"}
+    assert runner.svc.flags.values == {}
+
+
+def test_subscription_approver_must_be_ad_or_director(tmp_path, runner_factory, config):
+    config.raw["approval"]["subscription"]["approvers"].insert(
+        0, {"email": "manager@example.com", "level": "Manager", "apis": ["*"]})
+    runner = runner_factory()
+    batch = runner.create_batch(items(tmp_path, 1))
+    runner.run(batch.batch_id)
+    with pytest.raises(PermissionError, match="Manager"):
+        runner.decide(batch.batch_id, "manager@example.com", True)
+
+
+def test_subscription_escalates_to_the_backup_director(tmp_path, runner_factory):
+    now = [1_000_000.0]
+    runner = runner_factory(clock=lambda: now[0])
+    batch = runner.create_batch([{"spec": make_spec(tmp_path, "orders")}])
+    runner.run(batch.batch_id)
+    with pytest.raises(PermissionError):
+        runner.decide(batch.batch_id, DIRECTOR, True)               # backup, before the deadline
+    now[0] += 25 * 3600
+    batch = runner.decide(batch.batch_id, DIRECTOR, True, "AD on leave")
+    assert batch.status == BatchStatus.AWAITING_APPROVAL
+
+
+def test_subscription_gate_can_be_switched_off(tmp_path, runner_factory, config):
+    config.raw["approval"]["subscription"]["enabled"] = False
+    runner = runner_factory()
+    batch = runner.create_batch(items(tmp_path, 1))
+    batch = runner.run(batch.batch_id)
+    assert batch.status == BatchStatus.AWAITING_APPROVAL
+    assert [a["gate"] for a in batch.approvals] == ["prod"]

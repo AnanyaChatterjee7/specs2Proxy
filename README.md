@@ -1,6 +1,6 @@
 # Spec2Proxy
 
-Spec2Proxy is a self-service accelerator for moving APIs from Apigee to Kong. It takes an approved OpenAPI spec and produces a secured, tested Kong proxy plus the provider code, with one human gate: the prod approval.
+Spec2Proxy is a self-service accelerator for moving APIs from Apigee to Kong. It takes an approved OpenAPI spec and produces a secured, tested Kong proxy plus the provider code, with two human gates after STAGE: the API subscription approval (an Associate Director or Director) and then the prod approval (the API Owner).
 
 ```
 spec PR ──► spec checks ──► change manifest ──┬─► gateway track ──┐
@@ -10,9 +10,10 @@ spec PR ──► spec checks ──► change manifest ──┬─► gateway 
                ▼                               │   repo commit     │    tests                               pack
      Claude explains, back to author           └─► provider track ─┘                                         │
                                                    codegen, Claude                                            ▼
-                                                   agent PR, quality      one prod approval per batch (API Owner,
-                                                   gates (≤2 fix retries) 24h timeout → backup) ─► flag 5%→100%,
-                                                                          auto-rollback on smoke failure
+                                                   agent PR, quality      API subscription approval (AD / Director)
+                                                   gates (≤2 fix retries) ─► prod approval (API Owner), each one per
+                                                                          batch, 24h timeout → backup ─► flag
+                                                                          5%→100%, auto-rollback on smoke failure
 ```
 
 ## Batch runs
@@ -21,7 +22,8 @@ spec PR ──► spec checks ──► change manifest ──┬─► gateway 
 - **10 APIs run in parallel**. This is `batch.parallelism` locally and `MaxConcurrency` in Step Functions.
 - **A failed API never blocks the batch.** Each API runs on its own, and its failure is recorded rather than raised.
 - **Failed steps retry from that step.** Each step is recorded in the state DB once it finishes, so a retry skips the steps that already passed. If the provider track fails, the gateway track is not redone.
-- **One prod approval per batch**, grouped by API Owner if a batch mixes owners. If the owner hasn't answered within `approval.timeout_hours`, the request goes to the backup approver. APIs that pass after a retry get a follow-up approval that covers only those APIs.
+- **One API subscription approval per batch** first, by an Associate Director or Director from `approval.subscription.approvers`, grouped by approver. Only people listed there at an allowed level (`allowed_levels`) can decide it. If nobody answers within its `timeout_hours`, the backup Director is asked. A rejected API stops there.
+- **Then one prod approval per batch**, grouped by API Owner if a batch mixes owners. If the owner hasn't answered within `approval.timeout_hours`, the request goes to the backup approver. APIs that pass after a retry get a follow-up approval that covers only those APIs.
 - **Every step, Claude call and approval is written to the audit log.**
 
 ## Where Claude is used (4 jobs)
@@ -44,7 +46,9 @@ spec2proxy check samples/specs/payments.yaml --explain        # failing spec + e
 spec2proxy generate samples/specs/orders.yaml                  # decK config
 spec2proxy batch run samples/specs --baseline-dir samples/baselines
 spec2proxy batch status <batch_id>
-spec2proxy batch approve <batch_id> --by orders-owner@example.com
+spec2proxy batch approve <batch_id> --by ad-commerce@example.com          # gate 1: subscription (AD / Director)
+spec2proxy batch approve <batch_id> --by director-api-platform@example.com
+spec2proxy batch approve <batch_id> --by orders-owner@example.com         # gate 2: prod (API Owner)
 spec2proxy batch retry <batch_id> --api payments               # after fixing the spec
 pytest -q
 ```
@@ -119,9 +123,10 @@ How PruPass tokens are checked on Kong OSS, which has no `openid-connect`:
 - **Batch state machine:**
   1. List the APIs in the batch.
   2. Map over them, the whole batch (up to 50) at once with failures tolerated. Each API runs as a child execution: one Fargate task that runs all of its steps.
-  3. Wait for approval with a task token and a 24h timeout. On timeout, wait for the backup approver.
-  4. Map over the approved APIs and release them, all at once.
-  5. Finalize.
+  3. Wait for the API subscription approval (Associate Director / Director) with a task token and a 24h timeout. On timeout, wait for the backup Director.
+  4. Wait for the prod approval (API Owners) the same way.
+  5. Map over the approved APIs and release them, all at once.
+  6. Finalize.
 - **API state machine:** one ECS Fargate task per step (`spec2proxy step ...`), with the gateway and provider tracks in a Parallel state. Re-running a failed API starts a new execution, and steps that are already done exit at once.
 - **Data:** state and audit in DynamoDB. Specs in S3. Secrets (GitHub, Konnect, Anthropic and PruPass test clients) in Secrets Manager.
 
@@ -181,5 +186,5 @@ spec2proxy mock-entra --port 8765            # add --host 0.0.0.0 if Kong runs i
 - **PruPass:** the ForgeRock realm URLs, and for Entra the tenant ID, the API app ID URI and client ID, and the token version.
 - **Environments:** Kong admin and Konnect control planes, upstream URL templates, and the gateway URL used for smoke tests.
 - **Prod traffic flag:** the provider (`release.flag_provider`). Right now it is an in-memory stand-in.
-- **Approver:** the default backup approver, and the approval UI/API that calls `decide`. The approver's identity must come from the auth layer.
+- **Approver:** the subscription approvers (Associate Directors and Directors, and which APIs each covers) and their backup, the default backup approver, and the approval UI/API that calls `decide`. The approver's identity must come from the auth layer.
 - **AWS:** region, networking and IAM, which need tightening in `infra/template.yaml`. The evidence pack is still written to local disk and should go to S3 in AWS mode.

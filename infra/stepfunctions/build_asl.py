@@ -139,7 +139,8 @@ def lambda_task(fn: str, payload: dict, next_state: str | None, **extra) -> dict
 
 
 def batch_machine() -> dict:
-    approval_payload = {"batch_id.$": "$.batch_id", "taskToken.$": "$$.Task.Token"}
+    approval_payload = {"batch_id.$": "$.batch_id", "taskToken.$": "$$.Task.Token", "gate": "prod"}
+    subscription_payload = {**approval_payload, "gate": "subscription"}
     states = {
         "ListApis": lambda_task("${ApisToRunFn}", {"batch_id.$": "$.batch_id", "api_ids.$": "$.api_ids"},
                                 "RunApis", ResultPath="$.todo"),
@@ -160,8 +161,27 @@ def batch_machine() -> dict:
                     "OutputPath": "$.Output", "End": True}},
             },
             "ResultPath": "$.results",
-            "Next": "WaitForApproval",
+            "Next": "WaitForSubscriptionApproval",
         },
+        # Gate 1: API subscription approval by an Associate Director or Director (config
+        # approval.subscription). Answers at once when the gate is switched off.
+        "WaitForSubscriptionApproval": lambda_task(
+            "${RequestApprovalFn}.waitForTaskToken", subscription_payload, "AnythingSubscribed",
+            Resource="arn:aws:states:::lambda:invoke.waitForTaskToken", ResultSelector=None,
+            ResultPath="$.subscription", TimeoutSeconds=86400,
+            Catch=[{"ErrorEquals": ["States.Timeout"], "ResultPath": "$.timeout",
+                    "Next": "WaitForBackupSubscriptionApproval"}]),
+        "WaitForBackupSubscriptionApproval": lambda_task(
+            "${RequestApprovalFn}", {**subscription_payload, "escalate": True}, "AnythingSubscribed",
+            Resource="arn:aws:states:::lambda:invoke.waitForTaskToken", ResultSelector=None,
+            ResultPath="$.subscription", TimeoutSeconds=86400,
+            Catch=[{"ErrorEquals": ["States.Timeout"], "ResultPath": "$.timeout", "Next": "ApprovalExpired"}]),
+        "AnythingSubscribed": {
+            "Type": "Choice",
+            "Choices": [{"Variable": "$.subscription.approved[0]", "IsPresent": True, "Next": "WaitForApproval"}],
+            "Default": "Finalize",
+        },
+        # Gate 2: prod approval by each API Owner.
         "WaitForApproval": lambda_task(
             "${RequestApprovalFn}.waitForTaskToken", approval_payload, "AnythingApproved",
             Resource="arn:aws:states:::lambda:invoke.waitForTaskToken", ResultSelector=None,
@@ -198,10 +218,11 @@ def batch_machine() -> dict:
         "ApprovalExpired": lambda_task("${FinalizeFn}", {"batch_id.$": "$.batch_id"}, "ExpiredFail",
                                        ResultPath="$.summary"),
         "ExpiredFail": {"Type": "Fail", "Error": "ApprovalExpired",
-                        "Cause": "Neither the API Owner nor the backup approver answered in time"},
+                        "Cause": "Neither the approver nor the backup approver answered in time"},
     }
     # waitForTaskToken tasks return the SendTaskSuccess output directly
-    for k in ("WaitForApproval", "WaitForBackupApproval"):
+    for k in ("WaitForSubscriptionApproval", "WaitForBackupSubscriptionApproval", "WaitForApproval",
+              "WaitForBackupApproval"):
         states[k].pop("ResultSelector")
         states[k]["Parameters"]["FunctionName"] = "${RequestApprovalFn}"
     return {"Comment": "Spec2Proxy: a batch of up to 50 APIs", "StartAt": "ListApis", "States": states}

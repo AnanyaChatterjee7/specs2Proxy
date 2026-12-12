@@ -122,6 +122,17 @@ apigee:
 approval:
   timeout_hours: 24             # after this the backup approver is asked
   default_backup_approver: "api-platform-oncall@example.com"   # PLACEHOLDER
+  # API subscription approval: after the proxies reach STAGE and before the prod approval,
+  # an Associate Director or Director approves the batch's APIs (one decision per approver
+  # per batch). Only the people listed here, at an allowed level, can decide this gate.
+  subscription:
+    enabled: true
+    allowed_levels: ["Associate Director", "Director"]
+    timeout_hours: 24           # then the backup approver (a Director) is asked
+    backup_approver: "director-api-platform@example.com"       # PLACEHOLDER
+    approvers:                  # first entry whose `apis` match wins; "*" matches every API
+      - {email: "ad-commerce@example.com", level: "Associate Director", apis: [orders, customers, payments]}   # PLACEHOLDER
+      - {email: "director-api-platform@example.com", level: "Director", apis: ["*"]}                         # PLACEHOLDER
 
 release:
   steps_percent: [5, 25, 50, 100]
