@@ -118,9 +118,9 @@ How PruPass tokens are checked on Kong OSS, which has no `openid-connect`:
 
 - **Batch state machine:**
   1. List the APIs in the batch.
-  2. Map over them, 10 at a time with failures tolerated. Each API runs as a child execution.
+  2. Map over them, the whole batch (up to 50) at once with failures tolerated. Each API runs as a child execution: one Fargate task that runs all of its steps.
   3. Wait for approval with a task token and a 24h timeout. On timeout, wait for the backup approver.
-  4. Map over the approved APIs and release them, 10 at a time.
+  4. Map over the approved APIs and release them, all at once.
   5. Finalize.
 - **API state machine:** one ECS Fargate task per step (`spec2proxy step ...`), with the gateway and provider tracks in a Parallel state. Re-running a failed API starts a new execution, and steps that are already done exit at once.
 - **Data:** state and audit in DynamoDB. Specs in S3. Secrets (GitHub, Konnect, Anthropic and PruPass test clients) in Secrets Manager.

@@ -1,4 +1,4 @@
-"""Batch runs: up to 50 APIs per batch, 10 in parallel, one prod approval per batch.
+"""Batch runs: up to 50 APIs per batch, all in parallel (batch.parallelism), one prod approval per batch.
 
 - A failed API never blocks the batch: each API runs in isolation and failures are
   recorded, not raised.
@@ -35,7 +35,7 @@ class BatchRunner:
         self.cfg = svc.config
         self.pipeline = ApiPipeline(svc)
         self.max_apis = int(self.cfg.batch.get("max_apis_per_batch", 50))
-        self.parallelism = int(self.cfg.batch.get("parallelism", 10))
+        self.parallelism = int(self.cfg.batch.get("parallelism", 50))
         self.clock = clock
         # observability for tests/dashboards
         self._active = 0

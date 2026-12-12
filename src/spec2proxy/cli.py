@@ -119,6 +119,16 @@ def cmd_step(a) -> int:
     return 0
 
 
+def cmd_run_api(a) -> int:
+    """Every pre-approval step not yet done, in one process (one Fargate task per API).
+    Exit 0 = ready for approval, 2 = failed or rejected (details in the state DB)."""
+    runner = _runner(a)
+    run = runner.pipeline.run_to_approval(runner.svc.store.get_api(a.batch, a.api))
+    print(json.dumps({"api_id": run.api_id, "status": run.status.value, "failed_step": run.failed_step,
+                      "error": (run.error or "")[:500] or None}))
+    return 0 if run.status == ApiStatus.READY_FOR_APPROVAL else 2
+
+
 def cmd_release(a) -> int:
     run = _runner(a).release_one(a.batch, a.api)
     print(json.dumps({"api_id": run.api_id, "status": run.status.value}))
@@ -241,6 +251,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--api", required=True)
     s.add_argument("--step", required=True, choices=[x.value for x in Step])
     s.set_defaults(fn=cmd_step)
+
+    ra = sub.add_parser("run-api", help="all pre-approval steps for one API (resumes after the last done step)")
+    ra.add_argument("--batch", required=True)
+    ra.add_argument("--api", required=True)
+    ra.set_defaults(fn=cmd_run_api)
 
     rl = sub.add_parser("release")
     rl.add_argument("--batch", required=True)

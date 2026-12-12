@@ -1,12 +1,17 @@
 """Builds the two Step Functions definitions (Amazon States Language).
 
-  api.asl.json    one API: spec checks -> manifest -> (gateway || provider) -> contract
-                  -> DEV -> QA -> STAGE -> evidence. Each step is an ECS Fargate task running
-                  `spec2proxy step`, so long steps (Claude agent, scans) have no 15-minute cap.
-                  Steps already done are skipped by the task, so re-running the machine
-                  resumes from the failed step.
-  batch.asl.json  a batch: Map over APIs (MaxConcurrency 10, failures tolerated) -> one prod
-                  approval (task token, 24h timeout -> backup approver) -> Map prod releases.
+  api.asl.json        one API in ONE Fargate task (`spec2proxy run-api`): spec checks ->
+                      manifest -> (gateway || provider, threads) -> contract -> DEV -> QA ->
+                      STAGE -> evidence. One container start per API instead of eight, so an
+                      API takes about a minute plus its real work. Steps already done are
+                      skipped, so re-running resumes from the failed step. This is the one
+                      the stack deploys.
+  api_steps.asl.json  the same pipeline with one Fargate task per step (a state per step in
+                      the console, but ~8 container starts per API). To use it, point
+                      ApiStateMachine's DefinitionUri at it.
+  batch.asl.json      a batch: Map over all APIs at once (MaxConcurrency 50 = the batch size,
+                      failures tolerated) -> one prod approval (task token, 24h timeout ->
+                      backup approver) -> Map prod releases, also 50 at once.
 
 Run: python infra/stepfunctions/build_asl.py   (writes the JSON files next to this script)
 `${...}` placeholders are substituted by infra/template.yaml (DefinitionSubstitutions).
@@ -21,9 +26,14 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 
+# Every API of a batch starts at once, so RunTask can hit Fargate capacity or account vCPU
+# limits and API throttling. Those retry with jittered backoff (up to ~10 minutes), which
+# turns a burst above the limit into a short queue instead of failed APIs.
+BATCH_CONCURRENCY = 50   # = batch.max_apis_per_batch; the whole batch runs at once
 ECS_RETRY = [{
-    "ErrorEquals": ["ECS.AmazonECSException", "ECS.AccessDeniedException", "States.HeartbeatTimeout"],
-    "IntervalSeconds": 30, "MaxAttempts": 2, "BackoffRate": 2.0,
+    "ErrorEquals": ["ECS.AmazonECSException", "ECS.AccessDeniedException", "ECS.LimitExceededException",
+                    "ECS.ThrottlingException", "States.HeartbeatTimeout"],
+    "IntervalSeconds": 15, "MaxAttempts": 6, "BackoffRate": 2.0, "MaxDelaySeconds": 240, "JitterStrategy": "FULL",
 }]
 
 
@@ -91,6 +101,29 @@ def api_machine() -> dict:
     return {"Comment": "Spec2Proxy: one API to STAGE", "StartAt": "SpecChecks", "States": states}
 
 
+def api_fast_machine() -> dict:
+    """One Fargate task runs every pre-approval step for the API; its exit code says how it went."""
+    run = ecs_task(["'spec2proxy'", "'--mode'", "'${PipelineMode}'", "'run-api'", "'--batch'", "$.batch_id",
+                    "'--api'", "$.api_id"], "Outcome")
+    run["ResultSelector"] = {"exit_code.$": "$.Containers[0].ExitCode"}
+    run["ResultPath"] = "$.task"
+    states = {
+        "RunPipeline": run,
+        "Outcome": {"Type": "Choice",
+                    "Choices": [{"Variable": "$.task.exit_code", "NumericEquals": 0, "Next": "ApiReady"}],
+                    "Default": "ApiNotReady"},
+        "ApiReady": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "ready_for_approval"},
+                     "End": True},
+        # Failed or rejected: the step and error are in the state DB; re-running resumes there.
+        "ApiNotReady": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "failed",
+                                                       "exit_code.$": "$.task.exit_code"}, "End": True},
+        "ApiFailed": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "failed",
+                                                     "error.$": "$.error"}, "End": True},
+    }
+    return {"Comment": "Spec2Proxy: one API to STAGE in one Fargate task", "StartAt": "RunPipeline",
+            "States": states}
+
+
 def lambda_task(fn: str, payload: dict, next_state: str | None, **extra) -> dict:
     s = {"Type": "Task", "Resource": "arn:aws:states:::lambda:invoke",
          "Parameters": {"FunctionName": fn, "Payload": payload}, "ResultSelector": {"body.$": "$.Payload"},
@@ -111,9 +144,9 @@ def batch_machine() -> dict:
                                 "RunApis", ResultPath="$.todo"),
         "RunApis": {
             "Type": "Map",
-            "Comment": "10 APIs in parallel; a failed API never blocks the batch",
+            "Comment": "Every API of the batch at once; a failed API never blocks the batch",
             "ItemsPath": "$.todo.body.api_ids",
-            "MaxConcurrency": 10,
+            "MaxConcurrency": BATCH_CONCURRENCY,
             "ToleratedFailurePercentage": 100,
             "ItemSelector": {"batch_id.$": "$.batch_id", "api_id.$": "$$.Map.Item.Value"},
             "ItemProcessor": {
@@ -147,7 +180,7 @@ def batch_machine() -> dict:
             "Type": "Map",
             "Comment": "Prod release behind a flag, 5% -> 100%, auto-rollback on smoke failure",
             "ItemsPath": "$.approval.approved",
-            "MaxConcurrency": 10,
+            "MaxConcurrency": BATCH_CONCURRENCY,
             "ToleratedFailurePercentage": 100,
             "ItemSelector": {"batch_id.$": "$.batch_id", "api_id.$": "$$.Map.Item.Value"},
             "ItemProcessor": {
@@ -174,7 +207,8 @@ def batch_machine() -> dict:
 
 
 def main() -> None:
-    (HERE / "api.asl.json").write_text(json.dumps(api_machine(), indent=2) + "\n")
+    (HERE / "api.asl.json").write_text(json.dumps(api_fast_machine(), indent=2) + "\n")
+    (HERE / "api_steps.asl.json").write_text(json.dumps(api_machine(), indent=2) + "\n")
     (HERE / "batch.asl.json").write_text(json.dumps(batch_machine(), indent=2) + "\n")
 
 
