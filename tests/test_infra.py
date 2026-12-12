@@ -178,6 +178,9 @@ def test_kong_mode_runs_throwaway_gateways_beside_the_step_runner():
     for k in ("kong-dev", "kong-prod"):
         assert {"ContainerName": "postgres", "Condition": "HEALTHY"} in c[k]["DependsOn"]
         assert c[k]["Image"].startswith("public.ecr.aws/")
+    for x in c.values():   # ECS limits: retries <= 10, start period <= 300 s
+        hc = x.get("HealthCheck") or {}
+        assert hc.get("Retries", 1) <= 10 and hc.get("StartPeriod", 0) <= 300, x["Name"]
 
 
 def test_api_machine_reads_the_step_runner_exit_code_by_name():

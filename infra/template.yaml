@@ -348,8 +348,8 @@ Resources:
             Command: [CMD-SHELL, "pg_isready -U kong -p 55432 -h 127.0.0.1"]
             Interval: 5
             Timeout: 5
-            Retries: 30
-            StartPeriod: 10
+            Retries: 10       # ECS allows at most 10; StartPeriod covers initdb
+            StartPeriod: 60
           LogConfiguration:
             LogDriver: awslogs
             Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
