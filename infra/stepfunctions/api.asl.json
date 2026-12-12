@@ -58,14 +58,14 @@
       ],
       "Next": "Outcome",
       "ResultSelector": {
-        "exit_code.$": "$.Containers[0].ExitCode"
+        "exit_codes.$": "$.Containers[?(@.Name == 'spec2proxy')].ExitCode"
       }
     },
     "Outcome": {
       "Type": "Choice",
       "Choices": [
         {
-          "Variable": "$.task.exit_code",
+          "Variable": "$.task.exit_codes[0]",
           "NumericEquals": 0,
           "Next": "ApiReady"
         }
@@ -85,7 +85,7 @@
       "Parameters": {
         "api_id.$": "$.api_id",
         "status": "failed",
-        "exit_code.$": "$.task.exit_code"
+        "exit_codes.$": "$.task.exit_codes"
       },
       "End": true
     },

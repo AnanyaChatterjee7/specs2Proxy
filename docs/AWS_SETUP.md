@@ -88,6 +88,19 @@ After the first run, every merge into `main` deploys to `spec2proxy-dev` on its 
 - Budget alerts need no confirmation. They arrive at 50% and 100% of the budget, and when the
   forecast goes over it.
 
+## Pipeline modes on AWS
+
+- **aws-kong** (the default for dev): real Kong OSS deploys. Each Fargate task starts its own
+  throwaway Kong 3.9 gateways for dev, qa, stage and prod, plus Postgres, as sidecar
+  containers on the task's localhost (`KongStepTask`). The pipeline runs real `deck gateway
+  sync` and real smoke tests (401 / 403 / spec-valid 200 with mock Entra tokens) against
+  them. The gateways live only as long as the task, so nothing runs or costs between
+  batches. GitHub, the provider agent and the quality gates are stand-ins.
+- **aws-pilot**: the same AWS orchestration with Kong as a stand-in too.
+- **aws**: everything real (below).
+
+Kong logs are in the step log group, streams starting with `kong/`.
+
 ## Later: switching on the real integrations
 
 In **Secrets Manager**, replace `REPLACE_ME` in `spec2proxy/github-token`,

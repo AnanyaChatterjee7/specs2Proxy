@@ -16,10 +16,12 @@ Parameters:
   PipelineMode:
     Type: String
     Default: aws-pilot
-    AllowedValues: [aws-pilot, aws]
+    AllowedValues: [aws-pilot, aws-kong, aws]
     Description: >
       aws-pilot = real AWS orchestration and state, stand-ins for Kong, GitHub and the quality
-      gates (no external access needed). aws = real integrations (needs the secrets filled in).
+      gates (no external access needed). aws-kong = aws-pilot plus real Kong OSS deploys and
+      smoke tests against throwaway gateways inside each task. aws = real integrations
+      (needs the secrets filled in).
   ApprovalEmail:
     Type: String
     Description: One or two addresses, comma-separated, subscribed to prod-approval notifications (each confirms the SNS email)
@@ -54,6 +56,7 @@ Parameters:
 Conditions:
   HasBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
   HasBudgetStop: !Equals [!Ref BudgetStopAction, "true"]
+  IsKongMode: !Equals [!Ref PipelineMode, aws-kong]
   # A trailing comma makes the second item "" when only one address is given.
   HasSecondApprovalEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${ApprovalEmail},"]], ""]]
   HasSecondBudgetEmail: !Not [!Equals [!Select [1, !Split [",", !Sub "${BudgetEmail},"]], ""]]
@@ -66,7 +69,8 @@ Globals:
     PermissionsBoundary: !If [HasBoundary, !Ref PermissionsBoundaryArn, !Ref AWS::NoValue]
     Environment:
       Variables:
-        SPEC2PROXY_MODE: !Ref PipelineMode
+        # The Lambdas never deploy; in aws-kong they behave as in aws-pilot.
+        SPEC2PROXY_MODE: !If [IsKongMode, aws-pilot, !Ref PipelineMode]
         SPEC2PROXY_GATEWAY_REPO: /tmp/spec2proxy/gateway-repo
         SPEC2PROXY_APPROVAL_TOPIC_ARN: !Ref ApprovalTopic
 
@@ -291,6 +295,214 @@ Resources:
             - {Name: DECK_KONNECT_TOKEN, ValueFrom: !Ref KonnectTokenSecret}
             - {Name: ANTHROPIC_API_KEY, ValueFrom: !Ref AnthropicKeySecret}
 
+  # --mode aws-kong: the same step runner plus throwaway Kong 3.9 OSS gateways for dev, qa,
+  # stage and prod as sidecars on the task's localhost (ports as in infra/kong-local).
+  # They start with each task and stop with it, so nothing runs or costs between batches.
+  # Images come from the Docker official-image mirror on ECR Public (no Docker Hub limits).
+  KongStepTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "2048"
+      Memory: "4096"
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      Volumes: [{Name: kong-tls}, {Name: kong-plugins}]
+      ContainerDefinitions:
+        - Name: sandbox-init
+          Image: !Ref ContainerImage
+          Essential: false
+          Command:
+            - sh
+            - -c
+            - >-
+              openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost
+              -addext subjectAltName=DNS:localhost,IP:127.0.0.1
+              -keyout /tls/localhost.key -out /tls/localhost.crt 2>/dev/null
+              && chmod 644 /tls/localhost.key /tls/localhost.crt
+              && cp -r /app/kong-plugins/. /plugins/
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /tls}
+            - {SourceVolume: kong-plugins, ContainerPath: /plugins}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: postgres
+          Image: public.ecr.aws/docker/library/postgres:16-alpine
+          Essential: true
+          Environment:
+            - {Name: POSTGRES_USER, Value: kong}
+            - {Name: POSTGRES_PASSWORD, Value: kong-sandbox-only}
+            - {Name: POSTGRES_DB, Value: kong_dev}
+            - {Name: PGPORT, Value: "55432"}
+          Command:
+            - sh
+            - -c
+            - >-
+              printf 'CREATE DATABASE kong_qa OWNER kong;\nCREATE DATABASE kong_stage OWNER kong;\nCREATE DATABASE kong_prod OWNER kong;\n'
+              > /docker-entrypoint-initdb.d/10-kong-dbs.sql
+              && exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c max_connections=300 -c fsync=off
+          HealthCheck:
+            Command: [CMD-SHELL, "pg_isready -U kong -p 55432 -h 127.0.0.1"]
+            Interval: 5
+            Timeout: 5
+            Retries: 30
+            StartPeriod: 10
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: kong-dev
+          Image: public.ecr.aws/docker/library/kong:3.9
+          Essential: true
+          DependsOn:
+            - {ContainerName: sandbox-init, Condition: SUCCESS}
+            - {ContainerName: postgres, Condition: HEALTHY}
+          Command: [sh, -c, "(kong migrations bootstrap || kong migrations up) && exec /docker-entrypoint.sh kong docker-start"]
+          Environment:
+            - {Name: KONG_DATABASE, Value: postgres}
+            - {Name: KONG_PG_HOST, Value: 127.0.0.1}
+            - {Name: KONG_PG_PORT, Value: "55432"}
+            - {Name: KONG_PG_USER, Value: kong}
+            - {Name: KONG_PG_PASSWORD, Value: kong-sandbox-only}
+            - {Name: KONG_PG_DATABASE, Value: kong_dev}
+            - {Name: KONG_PLUGINS, Value: "bundled,spec2proxy-claims"}
+            - {Name: KONG_LUA_PACKAGE_PATH, Value: "/opt/spec2proxy-plugins/?.lua;;"}
+            - {Name: KONG_SSL_CERT, Value: /opt/spec2proxy-tls/localhost.crt}
+            - {Name: KONG_SSL_CERT_KEY, Value: /opt/spec2proxy-tls/localhost.key}
+            - {Name: KONG_PROXY_LISTEN, Value: "127.0.0.1:8000, 127.0.0.1:8443 ssl"}
+            - {Name: KONG_ADMIN_LISTEN, Value: "127.0.0.1:8001"}
+            - {Name: KONG_STATUS_LISTEN, Value: "off"}
+            - {Name: KONG_ADMIN_GUI_LISTEN, Value: "off"}
+            - {Name: KONG_NGINX_WORKER_PROCESSES, Value: "1"}
+            - {Name: KONG_WORKER_STATE_UPDATE_FREQUENCY, Value: "1"}
+            - {Name: KONG_PROXY_ACCESS_LOG, Value: /dev/stdout}
+            - {Name: KONG_PROXY_ERROR_LOG, Value: /dev/stderr}
+            - {Name: KONG_ADMIN_ERROR_LOG, Value: /dev/stderr}
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /opt/spec2proxy-tls, ReadOnly: true}
+            - {SourceVolume: kong-plugins, ContainerPath: /opt/spec2proxy-plugins, ReadOnly: true}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: kong-qa
+          Image: public.ecr.aws/docker/library/kong:3.9
+          Essential: true
+          DependsOn:
+            - {ContainerName: sandbox-init, Condition: SUCCESS}
+            - {ContainerName: postgres, Condition: HEALTHY}
+          Command: [sh, -c, "(kong migrations bootstrap || kong migrations up) && exec /docker-entrypoint.sh kong docker-start"]
+          Environment:
+            - {Name: KONG_DATABASE, Value: postgres}
+            - {Name: KONG_PG_HOST, Value: 127.0.0.1}
+            - {Name: KONG_PG_PORT, Value: "55432"}
+            - {Name: KONG_PG_USER, Value: kong}
+            - {Name: KONG_PG_PASSWORD, Value: kong-sandbox-only}
+            - {Name: KONG_PG_DATABASE, Value: kong_qa}
+            - {Name: KONG_PLUGINS, Value: "bundled,spec2proxy-claims"}
+            - {Name: KONG_LUA_PACKAGE_PATH, Value: "/opt/spec2proxy-plugins/?.lua;;"}
+            - {Name: KONG_SSL_CERT, Value: /opt/spec2proxy-tls/localhost.crt}
+            - {Name: KONG_SSL_CERT_KEY, Value: /opt/spec2proxy-tls/localhost.key}
+            - {Name: KONG_PROXY_LISTEN, Value: "127.0.0.1:8100, 127.0.0.1:8543 ssl"}
+            - {Name: KONG_ADMIN_LISTEN, Value: "127.0.0.1:8101"}
+            - {Name: KONG_STATUS_LISTEN, Value: "off"}
+            - {Name: KONG_ADMIN_GUI_LISTEN, Value: "off"}
+            - {Name: KONG_NGINX_WORKER_PROCESSES, Value: "1"}
+            - {Name: KONG_WORKER_STATE_UPDATE_FREQUENCY, Value: "1"}
+            - {Name: KONG_PROXY_ACCESS_LOG, Value: /dev/stdout}
+            - {Name: KONG_PROXY_ERROR_LOG, Value: /dev/stderr}
+            - {Name: KONG_ADMIN_ERROR_LOG, Value: /dev/stderr}
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /opt/spec2proxy-tls, ReadOnly: true}
+            - {SourceVolume: kong-plugins, ContainerPath: /opt/spec2proxy-plugins, ReadOnly: true}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: kong-stage
+          Image: public.ecr.aws/docker/library/kong:3.9
+          Essential: true
+          DependsOn:
+            - {ContainerName: sandbox-init, Condition: SUCCESS}
+            - {ContainerName: postgres, Condition: HEALTHY}
+          Command: [sh, -c, "(kong migrations bootstrap || kong migrations up) && exec /docker-entrypoint.sh kong docker-start"]
+          Environment:
+            - {Name: KONG_DATABASE, Value: postgres}
+            - {Name: KONG_PG_HOST, Value: 127.0.0.1}
+            - {Name: KONG_PG_PORT, Value: "55432"}
+            - {Name: KONG_PG_USER, Value: kong}
+            - {Name: KONG_PG_PASSWORD, Value: kong-sandbox-only}
+            - {Name: KONG_PG_DATABASE, Value: kong_stage}
+            - {Name: KONG_PLUGINS, Value: "bundled,spec2proxy-claims"}
+            - {Name: KONG_LUA_PACKAGE_PATH, Value: "/opt/spec2proxy-plugins/?.lua;;"}
+            - {Name: KONG_SSL_CERT, Value: /opt/spec2proxy-tls/localhost.crt}
+            - {Name: KONG_SSL_CERT_KEY, Value: /opt/spec2proxy-tls/localhost.key}
+            - {Name: KONG_PROXY_LISTEN, Value: "127.0.0.1:8200, 127.0.0.1:8643 ssl"}
+            - {Name: KONG_ADMIN_LISTEN, Value: "127.0.0.1:8201"}
+            - {Name: KONG_STATUS_LISTEN, Value: "off"}
+            - {Name: KONG_ADMIN_GUI_LISTEN, Value: "off"}
+            - {Name: KONG_NGINX_WORKER_PROCESSES, Value: "1"}
+            - {Name: KONG_WORKER_STATE_UPDATE_FREQUENCY, Value: "1"}
+            - {Name: KONG_PROXY_ACCESS_LOG, Value: /dev/stdout}
+            - {Name: KONG_PROXY_ERROR_LOG, Value: /dev/stderr}
+            - {Name: KONG_ADMIN_ERROR_LOG, Value: /dev/stderr}
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /opt/spec2proxy-tls, ReadOnly: true}
+            - {SourceVolume: kong-plugins, ContainerPath: /opt/spec2proxy-plugins, ReadOnly: true}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: kong-prod
+          Image: public.ecr.aws/docker/library/kong:3.9
+          Essential: true
+          DependsOn:
+            - {ContainerName: sandbox-init, Condition: SUCCESS}
+            - {ContainerName: postgres, Condition: HEALTHY}
+          Command: [sh, -c, "(kong migrations bootstrap || kong migrations up) && exec /docker-entrypoint.sh kong docker-start"]
+          Environment:
+            - {Name: KONG_DATABASE, Value: postgres}
+            - {Name: KONG_PG_HOST, Value: 127.0.0.1}
+            - {Name: KONG_PG_PORT, Value: "55432"}
+            - {Name: KONG_PG_USER, Value: kong}
+            - {Name: KONG_PG_PASSWORD, Value: kong-sandbox-only}
+            - {Name: KONG_PG_DATABASE, Value: kong_prod}
+            - {Name: KONG_PLUGINS, Value: "bundled,spec2proxy-claims"}
+            - {Name: KONG_LUA_PACKAGE_PATH, Value: "/opt/spec2proxy-plugins/?.lua;;"}
+            - {Name: KONG_SSL_CERT, Value: /opt/spec2proxy-tls/localhost.crt}
+            - {Name: KONG_SSL_CERT_KEY, Value: /opt/spec2proxy-tls/localhost.key}
+            - {Name: KONG_PROXY_LISTEN, Value: "127.0.0.1:8300, 127.0.0.1:8743 ssl"}
+            - {Name: KONG_ADMIN_LISTEN, Value: "127.0.0.1:8301"}
+            - {Name: KONG_STATUS_LISTEN, Value: "off"}
+            - {Name: KONG_ADMIN_GUI_LISTEN, Value: "off"}
+            - {Name: KONG_NGINX_WORKER_PROCESSES, Value: "1"}
+            - {Name: KONG_WORKER_STATE_UPDATE_FREQUENCY, Value: "1"}
+            - {Name: KONG_PROXY_ACCESS_LOG, Value: /dev/stdout}
+            - {Name: KONG_PROXY_ERROR_LOG, Value: /dev/stderr}
+            - {Name: KONG_ADMIN_ERROR_LOG, Value: /dev/stderr}
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /opt/spec2proxy-tls, ReadOnly: true}
+            - {SourceVolume: kong-plugins, ContainerPath: /opt/spec2proxy-plugins, ReadOnly: true}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: kong}
+        - Name: spec2proxy
+          Image: !Ref ContainerImage
+          Essential: true
+          DependsOn:
+            - {ContainerName: sandbox-init, Condition: SUCCESS}
+          Environment:
+            - {Name: AWS_REGION, Value: !Ref AWS::Region}
+            - {Name: SPEC2PROXY_GATEWAY_REPO, Value: /tmp/spec2proxy/gateway-repo}
+            - {Name: SPEC2PROXY_CONFIG, Value: /app/config/spec2proxy.aws-kong.yaml}
+            # The mock issuer's test clients (config/mock_entra_clients.yaml); sandbox only.
+            - {Name: SPEC2PROXY_LOCAL_PRUPASS_TEST_CLIENT, Value: '{"client_id": "spec2proxy-test-client", "client_secret": "mock-secret-change-me"}'}
+            - {Name: SPEC2PROXY_LOCAL_PRUPASS_NOROLE_CLIENT, Value: '{"client_id": "spec2proxy-norole-client", "client_secret": "mock-norole-secret"}'}
+          MountPoints:
+            - {SourceVolume: kong-tls, ContainerPath: /app/infra/kong-local/tls, ReadOnly: true}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: {awslogs-group: !Ref StepLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: step}
+
   # ---------------------------------------------------------------- state machines
   StatesRole:
     Type: AWS::IAM::Role
@@ -316,7 +528,7 @@ Resources:
       Role: !GetAtt StatesRole.Arn
       DefinitionSubstitutions:
         ClusterArn: !GetAtt Cluster.Arn
-        TaskDefinitionArn: !Ref StepTask
+        TaskDefinitionArn: !If [IsKongMode, !Ref KongStepTask, !Ref StepTask]
         SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
         SecurityGroupIds: !Ref TaskSecurityGroup
         AssignPublicIp: ENABLED
@@ -330,7 +542,7 @@ Resources:
       Role: !GetAtt StatesRole.Arn
       DefinitionSubstitutions:
         ClusterArn: !GetAtt Cluster.Arn
-        TaskDefinitionArn: !Ref StepTask
+        TaskDefinitionArn: !If [IsKongMode, !Ref KongStepTask, !Ref StepTask]
         SubnetIds: !Join ['", "', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
         SecurityGroupIds: !Ref TaskSecurityGroup
         AssignPublicIp: ENABLED

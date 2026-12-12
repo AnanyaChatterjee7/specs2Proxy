@@ -123,14 +123,27 @@ def cmd_run_api(a) -> int:
     """Every pre-approval step not yet done, in one process (one Fargate task per API).
     Exit 0 = ready for approval, 2 = failed or rejected (details in the state DB)."""
     runner = _runner(a)
-    run = runner.pipeline.run_to_approval(runner.svc.store.get_api(a.batch, a.api))
+    run = runner.svc.store.get_api(a.batch, a.api)
+    _start_kong_sandbox(a, runner, {run.api_id: run.spec_path}, ["dev", "qa", "stage"])
+    run = runner.pipeline.run_to_approval(run)
     print(json.dumps({"api_id": run.api_id, "status": run.status.value, "failed_step": run.failed_step,
                       "error": (run.error or "")[:500] or None}))
     return 0 if run.status == ApiStatus.READY_FOR_APPROVAL else 2
 
 
+def _start_kong_sandbox(a, runner, specs: dict[str, str], envs: list[str]) -> None:
+    """--mode aws-kong: the task's sidecar Kong gateways need the mock issuer and upstream."""
+    if a.mode == "aws-kong":
+        from .deploy import kong_sandbox
+
+        kong_sandbox.start(runner.svc.config, specs, a.work_dir, envs)
+
+
 def cmd_release(a) -> int:
-    run = _runner(a).release_one(a.batch, a.api)
+    runner = _runner(a)
+    r = runner.svc.store.get_api(a.batch, a.api)
+    _start_kong_sandbox(a, runner, {r.api_id: r.spec_path}, ["prod"])
+    run = runner.release_one(a.batch, a.api)
     print(json.dumps({"api_id": run.api_id, "status": run.status.value}))
     return 0 if run.status == ApiStatus.LIVE else 3
 
@@ -213,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="spec2proxy")
     p.add_argument("--config", default=None)
     p.add_argument("--work-dir", default=os.environ.get("SPEC2PROXY_WORK_DIR", ".work"))
-    p.add_argument("--mode", default="dry-run", choices=["dry-run", "kong-live", "live", "aws", "aws-pilot"],
+    p.add_argument("--mode", default="dry-run", choices=["dry-run", "kong-live", "live", "aws", "aws-pilot", "aws-kong"],
                    help="kong-live: real Kong deploys + smoke tests, simulated provider track")
     sub = p.add_subparsers(dest="cmd", required=True)
 

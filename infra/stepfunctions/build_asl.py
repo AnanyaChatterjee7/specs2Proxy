@@ -105,18 +105,19 @@ def api_fast_machine() -> dict:
     """One Fargate task runs every pre-approval step for the API; its exit code says how it went."""
     run = ecs_task(["'spec2proxy'", "'--mode'", "'${PipelineMode}'", "'run-api'", "'--batch'", "$.batch_id",
                     "'--api'", "$.api_id"], "Outcome")
-    run["ResultSelector"] = {"exit_code.$": "$.Containers[0].ExitCode"}
+    # By name: in aws-kong the task also has Postgres and Kong sidecar containers.
+    run["ResultSelector"] = {"exit_codes.$": "$.Containers[?(@.Name == 'spec2proxy')].ExitCode"}
     run["ResultPath"] = "$.task"
     states = {
         "RunPipeline": run,
         "Outcome": {"Type": "Choice",
-                    "Choices": [{"Variable": "$.task.exit_code", "NumericEquals": 0, "Next": "ApiReady"}],
+                    "Choices": [{"Variable": "$.task.exit_codes[0]", "NumericEquals": 0, "Next": "ApiReady"}],
                     "Default": "ApiNotReady"},
         "ApiReady": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "ready_for_approval"},
                      "End": True},
         # Failed or rejected: the step and error are in the state DB; re-running resumes there.
         "ApiNotReady": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "failed",
-                                                       "exit_code.$": "$.task.exit_code"}, "End": True},
+                                                       "exit_codes.$": "$.task.exit_codes"}, "End": True},
         "ApiFailed": {"Type": "Pass", "Parameters": {"api_id.$": "$.api_id", "status": "failed",
                                                      "error.$": "$.error"}, "End": True},
     }
