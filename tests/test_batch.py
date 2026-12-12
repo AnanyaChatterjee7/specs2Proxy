@@ -166,7 +166,7 @@ def test_status_reports_where_each_api_was_deployed(tmp_path, runner_factory):
     api = runner.status(batch.batch_id)["apis"][0]
     assert set(api["gateways"]) == {"dev", "qa", "stage"}
     dev = api["gateways"]["dev"]
-    assert dev["endpoints"] and dev["kong_services"] and "smoke_checks" in dev
+    assert dev["endpoints"] and dev["kong_services"] and "smoke_tests_passed" in dev
 
 
 def test_gateway_summary_marks_the_aws_kong_sandbox_as_throwaway():
