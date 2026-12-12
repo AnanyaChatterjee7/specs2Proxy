@@ -1,0 +1,47 @@
+# Profile for `--mode aws-kong` on AWS: real Kong OSS deploys from Fargate.
+#
+# Each pipeline task runs its own throwaway gateways as sidecar containers (KongStepTask in
+# infra/template.yaml) on the task's localhost, with the ports of infra/kong-local, so the
+# dev/qa/stage settings are inherited from the local Kong OSS profile unchanged. Prod is a
+# fourth sandbox gateway here, so the prod release (deck sync, progressive smoke tests) is
+# real too, against a gateway that only lives for that task.
+extends: spec2proxy.kong-oss-local.yaml
+
+prupass:
+  # Sandbox only: every environment, prod included, uses the mock Entra issuer. The base
+  # profile refuses a mock issuer in prod; that protection stays on everywhere else.
+  mock_issuer_forbidden_envs: []
+
+environments:
+  - name: dev
+    kong_addr: "http://127.0.0.1:8001"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8443"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: qa
+    kong_addr: "http://127.0.0.1:8101"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8543"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: stage
+    kong_addr: "http://127.0.0.1:8201"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8643"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"
+  - name: prod
+    kong_addr: "http://127.0.0.1:8301"
+    issuer: entra-mock
+    upstream_url_template: "http://127.0.0.1:8780/{api}"
+    gateway_url: "https://localhost:8743"
+    gateway_ca_file: "infra/kong-local/tls/localhost.crt"
+    test_client_secret: "spec2proxy/local/prupass-test-client"
+    negative_test_client_secret: "spec2proxy/local/prupass-norole-client"

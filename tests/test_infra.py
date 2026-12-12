@@ -159,3 +159,31 @@ def test_deploy_grants_named_iam_for_the_budget_deny_policy():
     # spec2proxy-*-budget-deny), and CloudFormation needs CAPABILITY_NAMED_IAM for that.
     wf = (ROOT / ".github/workflows/deploy-aws.yml").read_text()
     assert "CAPABILITY_NAMED_IAM" in wf
+
+
+def test_kong_mode_runs_throwaway_gateways_beside_the_step_runner():
+    t = _template("infra/template.yaml")
+    assert "aws-kong" in t["Parameters"]["PipelineMode"]["AllowedValues"]
+    task = t["Resources"]["KongStepTask"]["Properties"]
+    c = {x["Name"]: x for x in task["ContainerDefinitions"]}
+    assert {"sandbox-init", "postgres", "kong-dev", "kong-qa", "kong-stage", "kong-prod", "spec2proxy"} == set(c)
+    env = {e["Name"]: e["Value"] for e in c["spec2proxy"]["Environment"]}
+    assert env["SPEC2PROXY_CONFIG"].endswith("spec2proxy.aws-kong.yaml")
+    # Admin ports must match config/spec2proxy.aws-kong.yaml
+    from spec2proxy.config import load_config
+    cfg = load_config(ROOT / "config/spec2proxy.aws-kong.yaml")
+    for e in cfg.environments:
+        kenv = {x["Name"]: x["Value"] for x in c[f"kong-{e.name}"]["Environment"]}
+        assert kenv["KONG_ADMIN_LISTEN"] == e.kong_addr.replace("http://", ""), e.name
+    for k in ("kong-dev", "kong-prod"):
+        assert {"ContainerName": "postgres", "Condition": "HEALTHY"} in c[k]["DependsOn"]
+        assert c[k]["Image"].startswith("public.ecr.aws/")
+    for x in c.values():   # ECS limits: retries <= 10, start period <= 300 s
+        hc = x.get("HealthCheck") or {}
+        assert hc.get("Retries", 1) <= 10 and hc.get("StartPeriod", 0) <= 300, x["Name"]
+
+
+def test_api_machine_reads_the_step_runner_exit_code_by_name():
+    api = json.loads((ROOT / "infra/stepfunctions/api.asl.json").read_text())
+    sel = api["States"]["RunPipeline"]["ResultSelector"]["exit_codes.$"]
+    assert "spec2proxy" in sel

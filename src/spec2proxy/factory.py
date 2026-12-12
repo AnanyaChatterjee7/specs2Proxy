@@ -14,6 +14,10 @@ kong-live: real gateway, simulated provider. DEV/QA/STAGE deploys run real `deck
          gateway with real PruPass tokens (401 / 403 / spec-valid 2xx). The provider track
          (CI agent, quality gates) and the prod traffic flag stay simulated. Used with
          config/spec2proxy.kong-oss-local.yaml and infra/kong-local.
+aws-kong: kong-live on AWS. State in DynamoDB; each Fargate task brings its own throwaway
+         Kong OSS gateways (dev, qa, stage, prod) as sidecars and runs real deck syncs and
+         smoke tests against them (config/spec2proxy.aws-kong.yaml, deploy/kong_sandbox.py).
+         The provider track, quality gates and traffic flag stay simulated.
 """
 from __future__ import annotations
 
@@ -38,7 +42,7 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
     work = Path(work_dir)
     repo = GatewayRepo(os.environ.get("SPEC2PROXY_GATEWAY_REPO") or cfg.gateway_repo.get("path", work / "gateway-repo"),
                        cfg.gateway_repo.get("branch", "main"),
-                       remote=None if mode in ("dry-run", "kong-live", "aws-pilot") else cfg.gateway_repo.get("remote"))
+                       remote=None if mode in ("dry-run", "kong-live", "aws-pilot", "aws-kong") else cfg.gateway_repo.get("remote"))
     claude = get_claude(cfg.claude)
 
     if mode == "dry-run":
@@ -59,6 +63,13 @@ def build_services(mode: str = "dry-run", config: Config | None = None, work_dir
 
     # In AWS (Lambda, Fargate) the runtime's region wins over the config placeholder.
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or cfg.raw.get("aws", {}).get("region")
+    if mode == "aws-kong":
+        tokens = TokenHelper(cfg, EnvSecrets())   # the sandbox's mock-issuer test clients
+        return Services(config=cfg, store=DynamoStore(cfg.raw["aws"]["state_table"], cfg.raw["aws"]["audit_table"], region),
+                        claude=claude, agent=DryRunAgent(work / "agent"),
+                        gates=DryRunGates(cfg.provider.get("quality_gates", [])), deployer=DeckDeployer(cfg, work),
+                        smoke=GatewaySmoke(cfg, tokens, "https://localhost"), flags=InMemoryFlags(),
+                        gateway_repo=repo, work_dir=work, release_soak_seconds=0)
     if mode == "aws-pilot":
         return Services(config=cfg, store=DynamoStore(cfg.raw["aws"]["state_table"], cfg.raw["aws"]["audit_table"], region),
                         claude=claude, agent=DryRunAgent(work / "agent"),

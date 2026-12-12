@@ -23,10 +23,10 @@ on:
         description: CloudFormation stack name (must start with spec2proxy-)
         default: spec2proxy-dev
       pipeline_mode:
-        description: aws-pilot = AWS side real, Kong/GitHub/gates stand-ins; aws = all real
+        description: aws-kong = real Kong OSS deploys in throwaway gateways, GitHub/gates stand-ins; aws-pilot = Kong stand-in too; aws = all real
         type: choice
-        options: [aws-pilot, aws]
-        default: aws-pilot
+        options: [aws-kong, aws-pilot, aws]
+        default: aws-kong
       deploy:
         description: Deploy (untick to only run a test batch against the existing stack)
         type: boolean
@@ -59,7 +59,7 @@ concurrency:
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
   STACK: ${{ inputs.stack_name || 'spec2proxy-dev' }}
-  PIPELINE_MODE: ${{ inputs.pipeline_mode || 'aws-pilot' }}
+  PIPELINE_MODE: ${{ inputs.pipeline_mode || 'aws-kong' }}
   BUDGET_LIMIT: ${{ inputs.budget_limit || '12' }}
   BUDGET_CURRENCY: ${{ inputs.budget_currency || 'USD' }}
   # The commit CI tested (workflow_run), or the chosen branch (Run workflow).
