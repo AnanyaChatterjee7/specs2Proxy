@@ -216,3 +216,12 @@ def test_demo_gateway_command_and_samples_ship_in_the_image():
     assert (ROOT / "samples/specs/orders.yaml").exists() and (ROOT / "samples/specs/customers.yaml").exists()
     assert "COPY samples/specs ./samples/specs" in (ROOT / "Dockerfile").read_text()
     assert cli.cmd_demo_gateway.__doc__
+
+
+def test_state_machines_run_the_task_family_so_waiting_batches_survive_a_redeploy():
+    t = _template("infra/template.yaml")
+    res = t["Resources"]
+    fams = {res["StepTask"]["Properties"]["Family"]["Sub"], res["KongStepTask"]["Properties"]["Family"]["Sub"]}
+    for name in ("BatchStateMachine", "ApiStateMachine"):
+        subs = res[name]["Properties"]["DefinitionSubstitutions"]["TaskDefinitionArn"]["If"]
+        assert {subs[1]["Sub"], subs[2]["Sub"]} == fams, name   # a family, not !Ref (a revision ARN)
