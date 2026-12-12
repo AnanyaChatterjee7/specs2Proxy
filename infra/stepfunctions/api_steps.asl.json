@@ -1,0 +1,536 @@
+{
+  "Comment": "Spec2Proxy: one API to STAGE",
+  "StartAt": "SpecChecks",
+  "States": {
+    "SpecChecks": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'spec_checks')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "ChangeManifest"
+    },
+    "ChangeManifest": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'change_manifest')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "Tracks"
+    },
+    "Tracks": {
+      "Type": "Parallel",
+      "Comment": "Gateway and provider tracks run in parallel and must both pass",
+      "Branches": [
+        {
+          "StartAt": "GatewayTrack",
+          "States": {
+            "GatewayTrack": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::ecs:runTask.sync",
+              "TimeoutSeconds": 14400,
+              "Parameters": {
+                "Cluster": "${ClusterArn}",
+                "TaskDefinition": "${TaskDefinitionArn}",
+                "LaunchType": "FARGATE",
+                "NetworkConfiguration": {
+                  "AwsvpcConfiguration": {
+                    "Subnets": [
+                      "${SubnetIds}"
+                    ],
+                    "SecurityGroups": [
+                      "${SecurityGroupIds}"
+                    ],
+                    "AssignPublicIp": "${AssignPublicIp}"
+                  }
+                },
+                "Overrides": {
+                  "ContainerOverrides": [
+                    {
+                      "Name": "spec2proxy",
+                      "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'gateway_track')"
+                    }
+                  ]
+                }
+              },
+              "ResultPath": null,
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "ECS.AmazonECSException",
+                    "ECS.AccessDeniedException",
+                    "ECS.LimitExceededException",
+                    "ECS.ThrottlingException",
+                    "States.HeartbeatTimeout"
+                  ],
+                  "IntervalSeconds": 15,
+                  "MaxAttempts": 6,
+                  "BackoffRate": 2.0,
+                  "MaxDelaySeconds": 240,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "ProviderTrack",
+          "States": {
+            "ProviderTrack": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::ecs:runTask.sync",
+              "TimeoutSeconds": 14400,
+              "Parameters": {
+                "Cluster": "${ClusterArn}",
+                "TaskDefinition": "${TaskDefinitionArn}",
+                "LaunchType": "FARGATE",
+                "NetworkConfiguration": {
+                  "AwsvpcConfiguration": {
+                    "Subnets": [
+                      "${SubnetIds}"
+                    ],
+                    "SecurityGroups": [
+                      "${SecurityGroupIds}"
+                    ],
+                    "AssignPublicIp": "${AssignPublicIp}"
+                  }
+                },
+                "Overrides": {
+                  "ContainerOverrides": [
+                    {
+                      "Name": "spec2proxy",
+                      "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'provider_track')"
+                    }
+                  ]
+                }
+              },
+              "ResultPath": null,
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "ECS.AmazonECSException",
+                    "ECS.AccessDeniedException",
+                    "ECS.LimitExceededException",
+                    "ECS.ThrottlingException",
+                    "States.HeartbeatTimeout"
+                  ],
+                  "IntervalSeconds": 15,
+                  "MaxAttempts": 6,
+                  "BackoffRate": 2.0,
+                  "MaxDelaySeconds": 240,
+                  "JitterStrategy": "FULL"
+                }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": null,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "ContractTests"
+    },
+    "ContractTests": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'contract_tests')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "DeployDev"
+    },
+    "DeployDev": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_dev')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "DeployQa"
+    },
+    "DeployQa": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_qa')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "DeployStage"
+    },
+    "DeployStage": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'deploy_stage')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "EvidencePack"
+    },
+    "EvidencePack": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::ecs:runTask.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Cluster": "${ClusterArn}",
+        "TaskDefinition": "${TaskDefinitionArn}",
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "Subnets": [
+              "${SubnetIds}"
+            ],
+            "SecurityGroups": [
+              "${SecurityGroupIds}"
+            ],
+            "AssignPublicIp": "${AssignPublicIp}"
+          }
+        },
+        "Overrides": {
+          "ContainerOverrides": [
+            {
+              "Name": "spec2proxy",
+              "Command.$": "States.Array('spec2proxy', '--mode', '${PipelineMode}', 'step', '--batch', $.batch_id, '--api', $.api_id, '--step', 'evidence_pack')"
+            }
+          ]
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "ECS.AmazonECSException",
+            "ECS.AccessDeniedException",
+            "ECS.LimitExceededException",
+            "ECS.ThrottlingException",
+            "States.HeartbeatTimeout"
+          ],
+          "IntervalSeconds": 15,
+          "MaxAttempts": 6,
+          "BackoffRate": 2.0,
+          "MaxDelaySeconds": 240,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "ApiFailed"
+        }
+      ],
+      "Next": "ApiReady"
+    },
+    "ApiReady": {
+      "Type": "Pass",
+      "Parameters": {
+        "api_id.$": "$.api_id",
+        "status": "ready_for_approval"
+      },
+      "End": true
+    },
+    "ApiFailed": {
+      "Type": "Pass",
+      "Parameters": {
+        "api_id.$": "$.api_id",
+        "status": "failed",
+        "error.$": "$.error"
+      },
+      "End": true
+    }
+  }
+}

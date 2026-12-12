@@ -33,11 +33,11 @@ class SlowAgent(DryRunAgent):
         return super().run(api_id, brief, attempt)
 
 
-def test_ten_in_parallel_and_all_ready(tmp_path, runner_factory):
+def test_whole_batch_in_parallel_and_all_ready(tmp_path, runner_factory):
     runner = runner_factory(agent=SlowAgent(tmp_path / "agent"))
     batch = runner.create_batch(items(tmp_path, 25))
     batch = runner.run(batch.batch_id)
-    assert runner.max_observed_parallel == 10
+    assert runner.max_observed_parallel == 25
     assert set(statuses(runner, batch.batch_id).values()) == {ApiStatus.READY_FOR_APPROVAL}
     assert batch.status == BatchStatus.AWAITING_APPROVAL
     assert len(batch.approvals) == 1 and len(batch.approvals[0]["api_ids"]) == 25  # one approval per batch

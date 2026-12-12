@@ -20,15 +20,25 @@ def _check(sm, path):
 
 
 def test_state_machines_are_well_formed():
-    for name in ("api", "batch"):
+    for name in ("api", "api_steps", "batch"):
         _check(json.loads((ROOT / "infra/stepfunctions" / f"{name}.asl.json").read_text()), name)
 
 
-def test_batch_map_runs_ten_and_tolerates_failures():
+def test_batch_map_runs_the_whole_batch_at_once_and_tolerates_failures():
     sm = json.loads((ROOT / "infra/stepfunctions/batch.asl.json").read_text())
     run = sm["States"]["RunApis"]
-    assert run["MaxConcurrency"] == 10 and run["ToleratedFailurePercentage"] == 100
+    assert run["MaxConcurrency"] == 50 and run["ToleratedFailurePercentage"] == 100
+    assert sm["States"]["ReleaseApis"]["MaxConcurrency"] == 50
     assert sm["States"]["WaitForApproval"]["Catch"][0]["Next"] == "WaitForBackupApproval"
+
+
+def test_one_fargate_task_per_api_with_capacity_retries():
+    api = json.loads((ROOT / "infra/stepfunctions/api.asl.json").read_text())
+    tasks = [s for s in api["States"].values() if s["Type"] == "Task"]
+    assert len(tasks) == 1 and "run-api" in tasks[0]["Parameters"]["Overrides"]["ContainerOverrides"][0]["Command.$"]
+    retry = tasks[0]["Retry"][0]
+    assert retry["MaxAttempts"] >= 6 and retry["JitterStrategy"] == "FULL"
+    assert api["States"]["Outcome"]["Choices"][0]["Next"] == "ApiReady"
 
 
 # ---------------------------------------------------------------- AWS deploy shape
@@ -142,3 +152,10 @@ def test_teardown_needs_confirmation_and_is_manual_only():
     wf = yaml.safe_load((ROOT / ".github/workflows/teardown-aws.yml").read_text(encoding="utf-8"))
     assert list(wf[True]) == ["workflow_dispatch"]
     assert wf[True]["workflow_dispatch"]["inputs"]["confirm"]["required"] is True
+
+
+def test_deploy_grants_named_iam_for_the_budget_deny_policy():
+    # BudgetDenyPolicy has a fixed name (the budget action role may only attach
+    # spec2proxy-*-budget-deny), and CloudFormation needs CAPABILITY_NAMED_IAM for that.
+    wf = (ROOT / ".github/workflows/deploy-aws.yml").read_text()
+    assert "CAPABILITY_NAMED_IAM" in wf

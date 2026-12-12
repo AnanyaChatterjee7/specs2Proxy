@@ -31,9 +31,9 @@
     },
     "RunApis": {
       "Type": "Map",
-      "Comment": "10 APIs in parallel; a failed API never blocks the batch",
+      "Comment": "Every API of the batch at once; a failed API never blocks the batch",
       "ItemsPath": "$.todo.body.api_ids",
-      "MaxConcurrency": 10,
+      "MaxConcurrency": 50,
       "ToleratedFailurePercentage": 100,
       "ItemSelector": {
         "batch_id.$": "$.batch_id",
@@ -147,7 +147,7 @@
       "Type": "Map",
       "Comment": "Prod release behind a flag, 5% -> 100%, auto-rollback on smoke failure",
       "ItemsPath": "$.approval.approved",
-      "MaxConcurrency": 10,
+      "MaxConcurrency": 50,
       "ToleratedFailurePercentage": 100,
       "ItemSelector": {
         "batch_id.$": "$.batch_id",
@@ -193,11 +193,15 @@
                 "ErrorEquals": [
                   "ECS.AmazonECSException",
                   "ECS.AccessDeniedException",
+                  "ECS.LimitExceededException",
+                  "ECS.ThrottlingException",
                   "States.HeartbeatTimeout"
                 ],
-                "IntervalSeconds": 30,
-                "MaxAttempts": 2,
-                "BackoffRate": 2.0
+                "IntervalSeconds": 15,
+                "MaxAttempts": 6,
+                "BackoffRate": 2.0,
+                "MaxDelaySeconds": 240,
+                "JitterStrategy": "FULL"
               }
             ],
             "End": true
