@@ -152,3 +152,10 @@ def test_teardown_needs_confirmation_and_is_manual_only():
     wf = yaml.safe_load((ROOT / ".github/workflows/teardown-aws.yml").read_text(encoding="utf-8"))
     assert list(wf[True]) == ["workflow_dispatch"]
     assert wf[True]["workflow_dispatch"]["inputs"]["confirm"]["required"] is True
+
+
+def test_deploy_grants_named_iam_for_the_budget_deny_policy():
+    # BudgetDenyPolicy has a fixed name (the budget action role may only attach
+    # spec2proxy-*-budget-deny), and CloudFormation needs CAPABILITY_NAMED_IAM for that.
+    wf = (ROOT / ".github/workflows/deploy-aws.yml").read_text()
+    assert "CAPABILITY_NAMED_IAM" in wf

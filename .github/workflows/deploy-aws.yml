@@ -174,7 +174,7 @@ jobs:
             --region "$AWS_REGION" \
             --resolve-s3 \
             --s3-prefix "$STACK" \
-            --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND \
+            --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
             --no-confirm-changeset --no-fail-on-empty-changeset \
             --tags project=spec2proxy \
             --parameter-overrides \
